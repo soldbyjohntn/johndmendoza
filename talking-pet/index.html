@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Talking Pets: make your dog or cat talk</title>
+<meta name="robots" content="noindex, nofollow">
 <meta name="description" content="Upload a video or photo of your dog or cat, give it a voice, and download a clip of your pet talking. Runs entirely in your browser.">
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -78,7 +79,8 @@
   #result { margin-top: 12px; display: none; }
   #result.show { display: block; }
   #result video { width: 100%; border-radius: 10px; background: #000; margin-bottom: 8px; }
-  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 24px 30px; max-width: 760px; margin: 0 auto; }
+  footer a { color: inherit; }
 </style>
 </head>
 <body>
@@ -116,7 +118,8 @@
 
     <div class="step locked" id="step2">
       <h2><span class="n">2</span>Find the mouth <span class="ok" id="ok2"></span></h2>
-      <p class="small">Drag on the picture to draw an oval over the mouth and chin. Line up the <b>dashed center line</b> with where the lips meet. Drag inside the oval to move it.</p>
+      <p class="small">We find the mouth automatically when you upload. If the oval isn't quite right, drag on the picture to draw a new one over the mouth and chin, or drag inside it to move it. The <b>dashed center line</b> should sit where the lips meet.</p>
+      <div class="row"><button type="button" id="findBtn">📍 Find the mouth</button></div>
       <label class="ctl">Width <input type="range" id="mW" min="10" max="800" step="1"><output id="mWo"></output></label>
       <label class="ctl">Height <input type="range" id="mH" min="10" max="800" step="1"><output id="mHo"></output></label>
       <label class="ctl">Head tilt <input type="range" id="mA" min="-60" max="60" step="1" value="0"><output id="mAo">0°</output></label>
@@ -183,7 +186,8 @@
     </div>
   </aside>
 </main>
-<footer>Everything happens on your device. Your videos and recordings are never uploaded anywhere.</footer>
+<footer>Everything happens on your device. Your videos and recordings are never uploaded anywhere.<br>
+Face finding uses the <a href="https://huggingface.co/hugocornellier/dog-face-landmarks">dog</a> and <a href="https://huggingface.co/hugocornellier/cat-face-landmarks">cat</a> facial landmark models by Hugo Cornellier, trained on the DogFLW and CatFLW datasets (Tech4Animals Lab, University of Haifa), licensed <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>: personal, non-commercial use only. Pet detection by MediaPipe (Apache 2.0).</footer>
 
 <script>
 (() => {
@@ -207,7 +211,7 @@ const S = {
   rawAudio: null, audio: null, env: null, envRate: 100,
   pitch: 1, offset: 0, maxOpen: 0.6, sens: 1.1, testOpen: 0,
   keepOrig: false, capOn: false, capText: '',
-  playing: false,
+  playing: false, editSeq: 0,
 };
 
 let ac = null, voiceGain, origGain, mixDest, mediaSrc;
@@ -282,11 +286,11 @@ async function loadFile(file) {
   $('ok1').textContent = '✓';
   $('ok2').textContent = '';
   setStatus('st1', `${file.name}${S.isImage ? '' : ' · ' + video.duration.toFixed(1) + 's'}`);
-  setStatus('st2', S.isImage ? '' : 'Pick a frame where the mouth is clear, place the oval, then let it follow the mouth.');
-  $('stageHint').textContent = 'Drag to draw an oval over the mouth and chin.';
+  $('stageHint').textContent = 'Drag to draw an oval over the mouth and chin, or drag inside it to move it.';
   $('offset').max = S.isImage ? 10 : Math.max(1, video.duration).toFixed(1);
   [2, 3, 4].forEach(unlock);
   draw();
+  autoLocate(true);
 }
 
 function sizeCanvas(w, h) {
@@ -310,6 +314,7 @@ function syncMouthInputs() {
   $('mA').value = m.angle; $('mAo').textContent = Math.round(m.angle) + '°';
 }
 function mouthEdited() {
+  S.editSeq++;
   S.markTime = S.isImage ? 0 : video.currentTime;
   if (S.track) { S.track = null; $('ok2').textContent = ''; setStatus('st2', 'Oval moved: run "Follow the mouth" again so it tracks from here.'); }
   syncMouthInputs(); draw();
@@ -363,10 +368,13 @@ function currentMouth(vt) {
   const t = vt == null ? video.currentTime : vt;
   const tr = S.track, f = Math.max(0, Math.min(tr.xs.length - 1, t / tr.dt));
   const i = Math.floor(f), j = Math.min(tr.xs.length - 1, i + 1), a = f - i;
-  return { ...m, x: tr.xs[i] * (1 - a) + tr.xs[j] * a, y: tr.ys[i] * (1 - a) + tr.ys[j] * a };
+  const at = (arr) => arr[i] * (1 - a) + arr[j] * a;
+  return { x: at(tr.xs), y: at(tr.ys), w: at(tr.ws), h: at(tr.hs), angle: at(tr.as) };
 }
 
-/* Mouth tracking: template matching on a downscaled grayscale copy of each frame. */
+/* Mouth tracking: template matching on a downscaled grayscale copy of every frame
+   (12 per second), then once a second the face model re-checks the mouth. Those
+   checks fix any drift and update the oval's size and tilt as the pet moves. */
 $('trackBtn').addEventListener('click', runTracking);
 async function runTracking() {
   if (S.isImage || !S.mouth) return;
@@ -422,20 +430,251 @@ async function runTracking() {
         const patch = extract(cx, cy);
         for (let q = 0; q < T.length; q++) T[q] = T[q] * 0.8 + patch[q] * 0.1 + T0[q] * 0.1;
         xs[i] = cx / k; ys[i] = cy / k;
-        doneCount++; prog.firstElementChild.style.width = (100 * doneCount / n).toFixed(1) + '%';
+        doneCount++; prog.firstElementChild.style.width = (60 * doneCount / n).toFixed(1) + '%';
       }
     }
     // Smooth out jitter
     const smooth = (a) => { const o = a.slice(); for (let i = 0; i < a.length; i++) { let s = 0, c = 0; for (let j = -2; j <= 2; j++) { const q = i + j; if (q >= 0 && q < a.length) { s += a[q]; c++; } } o[i] = s / c; } return o; };
-    S.track = { dt, xs: smooth(xs), ys: smooth(ys) };
+    const tx = smooth(xs), ty = smooth(ys);
+    const out = { dt, xs: tx.slice(), ys: ty.slice(), ws: new Float32Array(n).fill(m.w), hs: new Float32Array(n).fill(m.h), as: new Float32Array(n).fill(m.angle) };
+    const checked = await faceKeyframes(m, n, dt, tx, ty, out, (f) => { prog.firstElementChild.style.width = (60 + 40 * f).toFixed(1) + '%'; });
+    S.track = out;
     $('ok2').textContent = '✓';
-    setStatus('st2', 'Done. Scrub through the video to check the oval stays on the mouth.');
+    setStatus('st2', checked
+      ? 'Done. Drag the Frame slider to check the oval stays on the mouth.'
+      : 'Done. Drag the Frame slider to check the oval stays on the mouth. If it drifts, fix it on that frame and tap “Follow the mouth” again.');
   } catch (e) {
     setStatus('st2', 'Tracking failed: ' + e.message, true);
   }
   await seekTo(S.markTime);
   btn.disabled = false; prog.classList.remove('show');
   draw();
+}
+
+/* ---------------- Auto-locate the mouth ----------------
+   1. MediaPipe's object detector (EfficientDet-Lite0) finds the dog or cat in the frame.
+   2. A face localizer finds the face inside that box, and a landmark model places
+      46 (dog) or 48 (cat) points on it: eyes, nose, mouth, chin. Both run in the
+      browser with LiteRT.js. Models: hugocornellier/{dog,cat}-face-landmarks on
+      Hugging Face, CC BY-NC 4.0 (non-commercial use only).
+   3. The mouth oval is centered where the lips meet, sized from the distance
+      between the eyes and tilted with the eye line. */
+const MP_VER = '1.4.0';
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
+const MP_MODEL = 'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite';
+const PET_LABELS = ['dog', 'cat', 'teddy bear', 'bear'];
+const LRT_BASE = 'https://cdn.jsdelivr.net/npm/@litertjs/core@2.6.0';
+const FACE_MODELS = {
+  dog: { rev: 'ffe69649279e0c226e7061f917550ca8608abbfe' },
+  cat: { rev: '8404a7a9a98ba7752a48f55dfba0f957381ee775' },
+};
+const hfUrl = (sp, file) => `https://huggingface.co/hugocornellier/${sp}-face-landmarks/resolve/${FACE_MODELS[sp].rev}/${file}`;
+
+// Load once, on demand; a failed load can be retried.
+function lazy(fn) { let p = null; return () => { if (!p) { p = fn(); p.catch(() => { p = null; }); } return p; }; }
+const getDetector = lazy(async () => {
+  const { FilesetResolver, ObjectDetector } = await import(`${MP_BASE}/vision_bundle.mjs`);
+  const files = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+  return ObjectDetector.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MP_MODEL, delegate: 'CPU' },
+    runningMode: 'IMAGE', scoreThreshold: 0.25, maxResults: 8, categoryAllowlist: PET_LABELS,
+  });
+});
+const getLiteRt = lazy(async () => {
+  const L = await import(`${LRT_BASE}/+esm`);
+  await L.loadLiteRt(`${LRT_BASE}/wasm/`);
+  return L;
+});
+const modelLoaders = {};
+function getFaceModels(sp) {
+  if (!modelLoaders[sp]) modelLoaders[sp] = lazy(async () => {
+    const L = await getLiteRt();
+    const [loc, lm] = await Promise.all([
+      L.loadAndCompile(hfUrl(sp, `${sp}_face_localizer.tflite`), { accelerator: 'wasm' }),
+      L.loadAndCompile(hfUrl(sp, `${sp}_face_landmarks_full.tflite`), { accelerator: 'wasm' }),
+    ]);
+    return { L, loc, lm };
+  });
+  return modelLoaders[sp]();
+}
+
+// The pet's bounding box in canvas `c` (largest confident dog/cat), or null.
+async function findPet(c) {
+  const det = await getDetector();   // throws if it can't load; callers report that
+  let best = null;
+  for (const d of det.detect(c).detections || []) {
+    const cat = d.categories[0]; if (!cat) continue;
+    const b = d.boundingBox;
+    const rank = cat.score * Math.sqrt(b.width * b.height) * (/dog|cat/.test(cat.categoryName) ? 1 : 0.6);
+    if (!best || rank > best.rank) best = { rank, score: cat.score, label: cat.categoryName, x: b.originX, y: b.originY, w: b.width, h: b.height };
+  }
+  return best;
+}
+
+// Region (sx, sy, sw, sh) of c → size×size float32 RGB in [0, 1]; letterbox keeps the aspect ratio.
+function toInput(c, sx, sy, sw, sh, size, letterbox) {
+  const t = document.createElement('canvas'); t.width = t.height = size;
+  const g = t.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = '#000'; g.fillRect(0, 0, size, size);
+  let dx = 0, dy = 0, dw = size, dh = size;
+  if (letterbox) { const k = size / Math.max(sw, sh); dw = sw * k; dh = sh * k; dx = (size - dw) / 2; dy = (size - dh) / 2; }
+  g.drawImage(c, sx, sy, sw, sh, dx, dy, dw, dh);
+  const d = g.getImageData(0, 0, size, size).data, f = new Float32Array(size * size * 3);
+  for (let i = 0, j = 0; i < d.length; i += 4) { f[j++] = d[i] / 255; f[j++] = d[i + 1] / 255; f[j++] = d[i + 2] / 255; }
+  // Maps a normalized [0,1] point in the model input back to canvas coordinates.
+  const back = (u, v) => [sx + (u * size - dx) / dw * sw, sy + (v * size - dy) / dh * sh];
+  return { f, back };
+}
+async function runModel(L, model, f, size) {
+  const t = new L.Tensor(f, [1, size, size, 3]);
+  let outs;
+  try { outs = await model.run(t); } finally { t.delete(); }
+  const r = await outs[0].moveTo('wasm');
+  const a = Array.from(r.toTypedArray());
+  r.delete(); for (const o of outs) { try { o.delete(); } catch (e) {} }
+  return a;
+}
+
+const avg = (pts, ids) => { let x = 0, y = 0; for (const i of ids) { x += pts[i][0]; y += pts[i][1]; } return [x / ids.length, y / ids.length]; };
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const FACE_POINTS = {
+  dog: { eyeA: [16, 18, 20, 22], eyeB: [17, 19, 21, 23], lips: [38, 42] },
+  cat: { eyeA: [4, 5, 6, 7, 36, 37, 38], eyeB: [8, 9, 10, 11, 39, 40, 41], lips: [16, 17], corners: [46, 47] },
+};
+
+// Face landmarks for one pet: returns {mouth, pts, iod} in canvas coords, or null.
+async function detectFace(c, pet) {
+  const sp = pet && pet.label === 'cat' ? 'cat' : 'dog';
+  const { L, loc, lm } = await getFaceModels(sp);
+  const W = c.width, H = c.height;
+  // Look inside the pet's box (plus 20%), as the models were used in their own app.
+  let rx = 0, ry = 0, rw = W, rh = H;
+  if (pet) {
+    rx = Math.max(0, pet.x - pet.w * 0.2); ry = Math.max(0, pet.y - pet.h * 0.2);
+    rw = Math.min(W, pet.x + pet.w * 1.2) - rx; rh = Math.min(H, pet.y + pet.h * 1.2) - ry;
+  }
+  const a = toInput(c, rx, ry, rw, rh, 224, true);
+  const r = (await runModel(L, loc, a.f, 224)).map(v => Math.min(1, Math.max(0, v)));
+  // The localizer can return its two corners in either order.
+  let [x1, y1] = a.back(Math.min(r[0], r[2]), Math.min(r[1], r[3]));
+  let [x2, y2] = a.back(Math.max(r[0], r[2]), Math.max(r[1], r[3]));
+  x1 = Math.max(0, x1); y1 = Math.max(0, y1); x2 = Math.min(W, x2); y2 = Math.min(H, y2);
+  const fw = x2 - x1, fh = y2 - y1;
+  if (fw < 16 || fh < 16) return null;
+  const cx = Math.max(0, x1 - fw * 0.1), cy = Math.max(0, y1 - fh * 0.1);
+  const cw = Math.min(W, x2 + fw * 0.1) - cx, ch = Math.min(H, y2 + fh * 0.1) - cy;
+  const b = toInput(c, cx, cy, cw, ch, 384, false);
+  const xy = await runModel(L, lm, b.f, 384);
+  const pts = []; for (let i = 0; i + 1 < xy.length; i += 2) pts.push(b.back(xy[i], xy[i + 1]));
+  const P = FACE_POINTS[sp];
+  let e1 = avg(pts, P.eyeA), e2 = avg(pts, P.eyeB);
+  if (e1[0] > e2[0]) [e1, e2] = [e2, e1];
+  const iod = dist(e1, e2), ang = Math.atan2(e2[1] - e1[1], e2[0] - e1[0]);
+  const lips = avg(pts, P.lips);
+  // Sanity checks: eyes a sensible distance apart, the mouth below them and inside the face.
+  const mid = [(e1[0] + e2[0]) / 2, (e1[1] + e2[1]) / 2];
+  const down = (-(lips[0] - mid[0]) * Math.sin(ang) + (lips[1] - mid[1]) * Math.cos(ang)) / iod;
+  if (iod < fw * 0.12 || iod > fw * 0.9 || Math.abs(ang) > 1.1 || down < 0.3 || down > 2.5) return null;
+  let w = iod * 1.05, h = iod * 0.8;
+  if (sp === 'cat') { w = Math.max(dist(pts[P.corners[0]], pts[P.corners[1]]) * 1.2, iod * 0.85); h = w * 0.75; }
+  return { mouth: { x: lips[0], y: lips[1], w, h, angle: ang * 180 / Math.PI }, pts, iod, species: sp, face: [x1, y1, x2, y2] };
+}
+
+function frameCanvas() {
+  const c = document.createElement('canvas'); c.width = S.cw; c.height = S.ch;
+  c.getContext('2d').drawImage(S.src, 0, 0, S.cw, S.ch);
+  return c;
+}
+
+// Full pipeline on the frame on screen. Returns {mouth, found, pet, face}.
+async function locateMouth() {
+  const c = frameCanvas();
+  const pet = await findPet(c);
+  if (!pet) return { mouth: null, found: false, pet: null };   // no dog or cat: don't guess
+  let face = await detectFace(c, pet);
+  if (!face) face = await detectFace(c, null);   // very close-up faces: try the whole frame
+  if (face) return { mouth: face.mouth, found: true, pet, face };
+  if (pet) return { mouth: { x: pet.x + pet.w / 2, y: pet.y + pet.h * 0.45, w: pet.w * 0.3, h: pet.w * 0.22, angle: 0 }, found: false, pet };
+  return { mouth: null, found: false, pet: null };
+}
+
+let locating = false;
+async function autoLocate(fromUpload) {
+  if (!S.src || locating) return;
+  locating = true;
+  const btn = $('findBtn'); btn.disabled = true;
+  const seq = S.editSeq;
+  const slow = setTimeout(() => setStatus('st2', 'Downloading the face finder (about 40 MB, first time only)…'), 1500);
+  setStatus('st2', 'Looking for your pet’s face…');
+  let r;
+  try { r = await locateMouth(); }
+  catch (e) { console.warn(e); r = { found: false, mouth: null, error: true }; }
+  clearTimeout(slow);
+  locating = false; btn.disabled = false;
+  if (seq !== S.editSeq) { setStatus('st2', ''); return; }       // the person placed it themselves meanwhile
+  if (r.mouth) {
+    const m = r.mouth;
+    m.w = Math.max(16, Math.min(S.cw, m.w)); m.h = Math.max(12, Math.min(S.ch, m.h));
+    m.angle = Math.max(-60, Math.min(60, m.angle));
+    S.mouth = m;
+  }
+  S.markTime = S.isImage ? 0 : video.currentTime;
+  S.track = null;
+  syncMouthInputs(); draw();
+  if (r.found) {
+    $('ok2').textContent = '✓';
+    if (!S.isImage && fromUpload) { setStatus('st2', 'Found the mouth! Now following it through the video…'); await runTracking(); }
+    else setStatus('st2', 'Found the mouth! If the oval is off, drag it into place.');
+  } else if (r.error) {
+    setStatus('st2', 'Couldn’t load the face finder (check your connection). Drag on the picture to draw an oval over the mouth.', true);
+  } else {
+    setStatus('st2', r.pet
+      ? `Found your ${r.pet.label} but not a clear view of its face. Drag the oval onto the mouth${S.isImage ? '' : ', or go to a frame where it faces the camera and tap “Find the mouth”'}.`
+      : 'Couldn’t spot a dog or cat. Drag on the picture to draw an oval over the mouth.', !r.pet);
+  }
+}
+$('findBtn').addEventListener('click', () => autoLocate(false));
+
+// Once a second, find the mouth with the face model and blend those positions into the
+// template track. Any manual adjustment the person made at the start frame is kept
+// (as an offset and scale relative to what the model sees there). Returns true if used.
+async function faceKeyframes(m, n, dt, tx, ty, out, progress) {
+  const detectAt = async (t) => {
+    await seekTo(Math.min(Math.max(0, t), video.duration - 0.01));
+    const c = frameCanvas();
+    try { const pet = await findPet(c); return pet ? await detectFace(c, pet) : null; } catch (e) { console.warn(e); return null; }
+  };
+  const ref = await detectAt(S.markTime);
+  if (!ref) return false;
+  const R0 = ref.mouth;
+  const bias = { u: (m.x - R0.x) / R0.w, v: (m.y - R0.y) / R0.w, sw: m.w / R0.w, sh: m.h / R0.h, da: m.angle - R0.angle };
+  const step = Math.max(1, Math.round(1 / dt)), idx = [];
+  for (let i = 0; i < n; i += step) idx.push(i);
+  if (idx[idx.length - 1] !== n - 1) idx.push(n - 1);
+  const keys = [];
+  for (let q = 0; q < idx.length; q++) {
+    const i = idx[q], f = await detectAt(i * dt);
+    if (f) {
+      const D = f.mouth, w = D.w * bias.sw;
+      const key = { i, x: D.x + bias.u * D.w, y: D.y + bias.v * D.w, w, h: D.h * bias.sh, a: D.angle + bias.da };
+      // Skip a check that disagrees wildly with the tracked path (a misdetection).
+      if (Math.hypot(key.x - tx[key.i], key.y - ty[key.i]) < Math.max(w, m.w) * 1.2) keys.push(key);
+    }
+    progress((q + 1) / idx.length);
+  }
+  if (!keys.length) return false;
+  const last = keys[keys.length - 1];
+  for (let i = 0; i < n; i++) {
+    let K0, K1, t = 0;
+    if (i <= keys[0].i) K0 = K1 = keys[0];
+    else if (i >= last.i) K0 = K1 = last;
+    else { let j = 1; while (keys[j].i < i) j++; K0 = keys[j - 1]; K1 = keys[j]; t = (i - K0.i) / (K1.i - K0.i); }
+    const lerp = (p, q) => p + (q - p) * t;
+    out.xs[i] = tx[i] + lerp(K0.x - tx[K0.i], K1.x - tx[K1.i]);
+    out.ys[i] = ty[i] + lerp(K0.y - ty[K0.i], K1.y - ty[K1.i]);
+    out.ws[i] = lerp(K0.w, K1.w); out.hs[i] = lerp(K0.h, K1.h); out.as[i] = lerp(K0.a, K1.a);
+  }
+  return true;
 }
 
 /* ---------------- Rendering ---------------- */
@@ -879,7 +1118,7 @@ $('exportBtn').addEventListener('click', async () => {
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.playing) stopPlayback(); });
 
 // Hooks for automated testing
-window.__talkingPet = { S, loadFile, setVoice, synthPetSpeak, drawScene, runTracking, play, stopPlayback, ensureAC: () => ensureAC() };
+window.__talkingPet = { S, loadFile, locateMouth, autoLocate, findPet, detectFace, setVoice, synthPetSpeak, drawScene, runTracking, play, stopPlayback, ensureAC: () => ensureAC() };
 })();
 </script>
 </body>
