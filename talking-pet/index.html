@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Talking Pets: make your dog or cat talk</title>
+<meta name="description" content="Upload a video or photo of your dog or cat, give it a voice, and download a clip of your pet talking. Runs entirely in your browser.">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #FBF6EE; --card: #FFFFFF; --ink: #2B2420; --muted: #7A6E66;
+    --line: #EADFCF; --accent: #E2733B; --accent-ink: #FFFFFF; --accent-soft: #FCE7DA;
+    --good: #2F8F5B; --radius: 14px;
+  }
+  body { font-family: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); line-height: 1.45; }
+  header { padding: 22px 24px 8px; max-width: 1240px; margin: 0 auto; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 26px; letter-spacing: -0.02em; }
+  header h1 span { color: var(--accent); }
+  header p { color: var(--muted); font-size: 15px; }
+  main { max-width: 1240px; margin: 0 auto; padding: 12px 24px 40px; display: grid;
+         grid-template-columns: minmax(0, 1fr) 380px; gap: 22px; align-items: start; }
+  @media (max-width: 920px) { main { grid-template-columns: 1fr; } }
+
+  .stage { position: sticky; top: 12px; }
+  @media (max-width: 920px) { .stage { position: static; } }
+  .canvas-wrap { position: relative; background: #1d1a18; border-radius: var(--radius); overflow: hidden;
+                 min-height: 340px; display: flex; align-items: center; justify-content: center; }
+  #cv { display: none; max-width: 100%; max-height: 72vh; touch-action: none; cursor: crosshair; }
+  #cv.ready { display: block; }
+  .drop { color: #E9DFD3; text-align: center; padding: 40px 20px; font-size: 17px; }
+  .drop .big { font-size: 54px; display: block; margin-bottom: 6px; }
+  .drop.hover { outline: 3px dashed var(--accent); outline-offset: -14px; }
+  .scrub { display: none; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .scrub.show { display: flex; }
+  .scrub input { flex: 1; }
+  .hint { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+  .panel { display: flex; flex-direction: column; gap: 14px; }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+  .step.locked { opacity: 0.5; pointer-events: none; }
+  .step h2 { font-size: 16px; display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }
+  .step h2 .n { width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);
+                display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+  .step h2 .ok { margin-left: auto; color: var(--good); font-size: 13px; font-weight: 600; }
+  .step p.small { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+
+  button, .btn { font: inherit; font-size: 14px; font-weight: 600; border: 1px solid var(--line); background: #fff; color: var(--ink);
+           padding: 9px 14px; border-radius: 10px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+  button:hover, .btn:hover { border-color: #d8c8b2; }
+  button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.primary:hover, .btn.primary:hover { filter: brightness(1.05); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.rec { background: #D64545; color: #fff; border-color: #D64545; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row + .row { margin-top: 10px; }
+
+  label.ctl { display: grid; grid-template-columns: 110px 1fr 46px; align-items: center; gap: 8px; font-size: 13px; margin-top: 8px; }
+  label.ctl output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type=range] { accent-color: var(--accent); width: 100%; }
+  textarea, input[type=text], select { font: inherit; font-size: 14px; width: 100%; border: 1px solid var(--line); border-radius: 10px;
+                                       padding: 9px 11px; background: #fff; color: var(--ink); }
+  textarea { resize: vertical; min-height: 70px; }
+  label.check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin-top: 10px; }
+
+  .tabs { display: flex; gap: 4px; background: #F4ECE0; border-radius: 10px; padding: 3px; margin-bottom: 12px; }
+  .tabs button { flex: 1; border: 0; background: transparent; padding: 7px 6px; font-size: 13px; justify-content: center; }
+  .tabs button.on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
+  .tab { display: none; }
+  .tab.on { display: block; }
+
+  #wave { width: 100%; height: 44px; display: block; margin-top: 12px; background: #FAF5EE; border-radius: 8px; }
+  .status { font-size: 13px; color: var(--muted); margin-top: 8px; min-height: 18px; }
+  .status.err { color: #C0392B; }
+  .progress { height: 6px; background: #F1E7DA; border-radius: 3px; overflow: hidden; margin-top: 8px; display: none; }
+  .progress.show { display: block; }
+  .progress i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .1s; }
+  #result { margin-top: 12px; display: none; }
+  #result.show { display: block; }
+  #result video { width: 100%; border-radius: 10px; background: #000; margin-bottom: 8px; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 24px 30px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🐾 Talking <span>Pets</span></h1>
+  <p>Upload a video of your dog or cat, give it a voice, and download a clip of it talking.</p>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="canvas-wrap" id="wrap">
+      <canvas id="cv"></canvas>
+      <div class="drop" id="drop">
+        <span class="big">🐶🐱</span>
+        Drop a video or photo of your pet here<br><br>
+        <button class="primary" id="pickBtn" type="button">Choose a file</button>
+      </div>
+    </div>
+    <div class="scrub" id="scrubRow">
+      <span>Frame</span><input type="range" id="scrub" min="0" max="1" step="0.01" value="0"><span id="timeLbl">0.0s</span>
+    </div>
+    <p class="hint" id="stageHint"></p>
+  </section>
+
+  <aside class="panel">
+    <div class="step" id="step1">
+      <h2><span class="n">1</span>Upload your pet <span class="ok" id="ok1"></span></h2>
+      <p class="small">Use a video (MP4, MOV or WebM) or a photo. A clear, front-facing shot where the mouth is visible works best.</p>
+      <div class="row">
+        <button type="button" id="pickBtn2">Choose a file</button>
+        <input type="file" id="file" accept="video/*,image/*" hidden>
+      </div>
+      <div class="status" id="st1"></div>
+    </div>
+
+    <div class="step locked" id="step2">
+      <h2><span class="n">2</span>Find the mouth <span class="ok" id="ok2"></span></h2>
+      <p class="small">Drag on the picture to draw an oval over the mouth and chin. Line up the <b>dashed center line</b> with where the lips meet. Drag inside the oval to move it.</p>
+      <label class="ctl">Width <input type="range" id="mW" min="10" max="800" step="1"><output id="mWo"></output></label>
+      <label class="ctl">Height <input type="range" id="mH" min="10" max="800" step="1"><output id="mHo"></output></label>
+      <label class="ctl">Head tilt <input type="range" id="mA" min="-60" max="60" step="1" value="0"><output id="mAo">0°</output></label>
+      <label class="ctl">Test open <input type="range" id="mT" min="0" max="1" step="0.01" value="0"><output id="mTo">0%</output></label>
+      <div class="row" id="trackRow">
+        <button type="button" id="trackBtn">🎯 Follow the mouth through the video</button>
+      </div>
+      <div class="progress" id="trackProg"><i></i></div>
+      <div class="status" id="st2"></div>
+    </div>
+
+    <div class="step locked" id="step3">
+      <h2><span class="n">3</span>Give it a voice <span class="ok" id="ok3"></span></h2>
+      <div class="tabs" role="tablist">
+        <button type="button" class="on" data-tab="tabRec">🎙️ Record</button>
+        <button type="button" data-tab="tabType">⌨️ Type</button>
+        <button type="button" data-tab="tabUp">📁 Audio file</button>
+      </div>
+      <div class="tab on" id="tabRec">
+        <p class="small">Record yourself saying the lines. Bump the pitch up afterwards for a squeaky pet voice.</p>
+        <div class="row"><button type="button" class="primary" id="recBtn">● Start recording</button><span id="recTime" class="status"></span></div>
+      </div>
+      <div class="tab" id="tabType">
+        <p class="small">Type what your pet says, and we'll turn it into cartoon pet-speak: a babbling voice that follows the rhythm of your words. Put the real words on screen with the caption option in step 4.</p>
+        <textarea id="say" placeholder="Is it dinner time yet? I have been a very good boy!">Is it dinner time yet? I have been a very good boy!</textarea>
+        <div class="row">
+          <select id="voicePreset" style="flex:1">
+            <option value="bigdog">Big dog (deep)</option>
+            <option value="dog" selected>Dog</option>
+            <option value="cat">Cat</option>
+            <option value="kitten">Kitten / tiny pup</option>
+          </select>
+          <button type="button" class="primary" id="synthBtn">Make voice</button>
+        </div>
+      </div>
+      <div class="tab" id="tabUp">
+        <p class="small">Use any audio file: a voice memo, a sound clip, a song.</p>
+        <div class="row"><button type="button" id="audPick">Choose audio</button><input type="file" id="audFile" accept="audio/*,video/*" hidden></div>
+      </div>
+      <label class="ctl">Voice pitch <input type="range" id="pitch" min="0.6" max="2" step="0.05" value="1"><output id="pitcho">1.00×</output></label>
+      <canvas id="wave" width="680" height="88"></canvas>
+      <div class="row" style="margin-top:8px"><button type="button" id="listenBtn" disabled>▶ Listen</button></div>
+      <div class="status" id="st3"></div>
+    </div>
+
+    <div class="step locked" id="step4">
+      <h2><span class="n">4</span>Preview &amp; download</h2>
+      <label class="ctl">Starts at <input type="range" id="offset" min="0" max="10" step="0.1" value="0"><output id="offseto">0.0s</output></label>
+      <label class="ctl">Mouth size <input type="range" id="maxOpen" min="0.2" max="1" step="0.05" value="0.6"><output id="maxOpeno">60%</output></label>
+      <label class="ctl">Sensitivity <input type="range" id="sens" min="0.5" max="2" step="0.05" value="1.1"><output id="senso">1.10</output></label>
+      <label class="check"><input type="checkbox" id="keepOrig"> Keep the video's original sound</label>
+      <label class="check"><input type="checkbox" id="capOn"> Show a caption</label>
+      <input type="text" id="capText" placeholder="Caption text" style="margin-top:8px; display:none">
+      <div class="row" style="margin-top:14px">
+        <button type="button" id="playBtn">▶ Preview</button>
+        <button type="button" class="primary" id="exportBtn">⬇ Make video</button>
+      </div>
+      <div class="progress" id="expProg"><i></i></div>
+      <div class="status" id="st4"></div>
+      <div id="result">
+        <video id="resVid" controls playsinline></video>
+        <div class="row"><a class="btn primary" id="dlLink" download="talking-pet.webm">⬇ Download</a><button type="button" id="shareBtn" hidden>Share</button></div>
+      </div>
+    </div>
+  </aside>
+</main>
+<footer>Everything happens on your device. Your videos and recordings are never uploaded anywhere.</footer>
+
+<script>
+(() => {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d');
+const video = document.createElement('video');
+video.playsInline = true; video.preload = 'auto'; video.crossOrigin = 'anonymous';
+video.setAttribute('playsinline', '');
+
+// Offscreen work canvases for the mouth effect
+const P = document.createElement('canvas'), pctx = P.getContext('2d');
+const Q = document.createElement('canvas'), qctx = Q.getContext('2d');
+const J = document.createElement('canvas'), jctx = J.getContext('2d');
+
+const S = {
+  src: null, isImage: false, cw: 0, ch: 0,
+  mouth: null,            // {x, y, w, h, angle}; canvas pixels, angle in degrees
+  markTime: 0,            // video time the mouth was placed on
+  track: null,            // {dt, xs, ys}
+  rawAudio: null, audio: null, env: null, envRate: 100,
+  pitch: 1, offset: 0, maxOpen: 0.6, sens: 1.1, testOpen: 0,
+  keepOrig: false, capOn: false, capText: '',
+  playing: false,
+};
+
+let ac = null, voiceGain, origGain, mixDest, mediaSrc;
+function ensureAC() {
+  if (ac) return ac;
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  mixDest = ac.createMediaStreamDestination ? ac.createMediaStreamDestination() : null;
+  voiceGain = ac.createGain(); voiceGain.connect(ac.destination); if (mixDest) voiceGain.connect(mixDest);
+  origGain = ac.createGain(); origGain.gain.value = 0; origGain.connect(ac.destination); if (mixDest) origGain.connect(mixDest);
+  try { mediaSrc = ac.createMediaElementSource(video); mediaSrc.connect(origGain); } catch (e) { mediaSrc = null; }
+  return ac;
+}
+
+const once = (el, ev) => new Promise((res, rej) => {
+  const ok = () => { el.removeEventListener(ev, ok); el.removeEventListener('error', bad); res(); };
+  const bad = () => { el.removeEventListener(ev, ok); el.removeEventListener('error', bad); rej(new Error('media error')); };
+  el.addEventListener(ev, ok); el.addEventListener('error', bad);
+});
+function seekTo(t) {
+  return new Promise((res) => {
+    if (Math.abs(video.currentTime - t) < 1e-3 && video.readyState >= 2) return res();
+    const done = () => { video.removeEventListener('seeked', done); res(); };
+    video.addEventListener('seeked', done);
+    video.currentTime = t;
+  });
+}
+function setStatus(id, msg, err) { const el = $(id); el.textContent = msg || ''; el.classList.toggle('err', !!err); }
+function unlock(n) { $('step' + n).classList.remove('locked'); }
+
+/* ---------------- Step 1: load media ---------------- */
+const fileIn = $('file');
+[$('pickBtn'), $('pickBtn2')].forEach(b => b.addEventListener('click', () => fileIn.click()));
+fileIn.addEventListener('change', () => { if (fileIn.files[0]) loadFile(fileIn.files[0]); fileIn.value = ''; });
+const wrap = $('wrap'), drop = $('drop');
+wrap.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('hover'); });
+wrap.addEventListener('dragleave', () => drop.classList.remove('hover'));
+wrap.addEventListener('drop', (e) => {
+  e.preventDefault(); drop.classList.remove('hover');
+  const f = e.dataTransfer.files[0]; if (f) loadFile(f);
+});
+
+async function loadFile(file) {
+  stopPlayback();
+  setStatus('st1', 'Loading…');
+  const url = URL.createObjectURL(file);
+  try {
+    if (file.type.startsWith('image/')) {
+      const img = new Image(); img.src = url; await img.decode();
+      S.src = img; S.isImage = true;
+      sizeCanvas(img.naturalWidth, img.naturalHeight);
+    } else {
+      video.src = url; video.load();
+      await once(video, 'loadedmetadata');
+      if (!video.videoWidth) throw new Error('no video track');
+      await seekTo(Math.min(0.05, (video.duration || 1) / 2));
+      S.src = video; S.isImage = false;
+      sizeCanvas(video.videoWidth, video.videoHeight);
+    }
+  } catch (e) {
+    setStatus('st1', "Your browser can't open this file. Try an MP4 video or a JPG/PNG photo.", true);
+    return;
+  }
+  S.mouth = { x: S.cw * 0.5, y: S.ch * 0.58, w: Math.round(S.cw * 0.2), h: Math.round(S.ch * 0.16), angle: 0 };
+  S.markTime = S.isImage ? 0 : video.currentTime;
+  S.track = null;
+  cv.classList.add('ready'); drop.style.display = 'none';
+  $('scrubRow').classList.toggle('show', !S.isImage);
+  $('trackRow').style.display = S.isImage ? 'none' : '';
+  if (!S.isImage) { $('scrub').max = video.duration.toFixed(2); $('scrub').value = video.currentTime; }
+  $('mW').max = S.cw; $('mH').max = S.ch;
+  syncMouthInputs();
+  $('ok1').textContent = '✓';
+  $('ok2').textContent = '';
+  setStatus('st1', `${file.name}${S.isImage ? '' : ' · ' + video.duration.toFixed(1) + 's'}`);
+  setStatus('st2', S.isImage ? '' : 'Pick a frame where the mouth is clear, place the oval, then let it follow the mouth.');
+  $('stageHint').textContent = 'Drag to draw an oval over the mouth and chin.';
+  $('offset').max = S.isImage ? 10 : Math.max(1, video.duration).toFixed(1);
+  [2, 3, 4].forEach(unlock);
+  draw();
+}
+
+function sizeCanvas(w, h) {
+  const k = Math.min(1, 1280 / Math.max(w, h));
+  S.cw = cv.width = Math.round(w * k / 2) * 2;
+  S.ch = cv.height = Math.round(h * k / 2) * 2;
+}
+
+$('scrub').addEventListener('input', async (e) => {
+  if (S.isImage || S.playing) return;
+  await seekTo(parseFloat(e.target.value));
+  $('timeLbl').textContent = video.currentTime.toFixed(1) + 's';
+  draw();
+});
+
+/* ---------------- Step 2: mouth placement ---------------- */
+function syncMouthInputs() {
+  const m = S.mouth;
+  $('mW').value = m.w; $('mWo').textContent = Math.round(m.w);
+  $('mH').value = m.h; $('mHo').textContent = Math.round(m.h);
+  $('mA').value = m.angle; $('mAo').textContent = Math.round(m.angle) + '°';
+}
+function mouthEdited() {
+  S.markTime = S.isImage ? 0 : video.currentTime;
+  if (S.track) { S.track = null; $('ok2').textContent = ''; setStatus('st2', 'Oval moved: run "Follow the mouth" again so it tracks from here.'); }
+  syncMouthInputs(); draw();
+}
+['mW', 'mH', 'mA'].forEach(id => $(id).addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  if (id === 'mW') S.mouth.w = v; else if (id === 'mH') S.mouth.h = v; else S.mouth.angle = v;
+  mouthEdited();
+}));
+$('mT').addEventListener('input', (e) => { S.testOpen = parseFloat(e.target.value); $('mTo').textContent = Math.round(S.testOpen * 100) + '%'; draw(); });
+
+function canvasPt(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height };
+}
+function insideMouth(p, m) {
+  const a = -m.angle * Math.PI / 180, dx = p.x - m.x, dy = p.y - m.y;
+  const u = dx * Math.cos(a) - dy * Math.sin(a), v = dx * Math.sin(a) + dy * Math.cos(a);
+  return (u * u) / Math.pow(m.w / 2, 2) + (v * v) / Math.pow(m.h / 2, 2) <= 1.1;
+}
+let drag = null;
+cv.addEventListener('pointerdown', (e) => {
+  if (!S.mouth || S.playing) return;
+  const p = canvasPt(e); const m = currentMouth();
+  cv.setPointerCapture(e.pointerId);
+  if (S.track) { S.mouth = { ...m }; }
+  drag = insideMouth(p, m) ? { mode: 'move', p0: p, m0: { ...S.mouth } } : { mode: 'draw', p0: p };
+});
+cv.addEventListener('pointermove', (e) => {
+  if (!drag) { if (S.mouth && !S.playing) cv.style.cursor = insideMouth(canvasPt(e), currentMouth()) ? 'move' : 'crosshair'; return; }
+  const p = canvasPt(e);
+  if (drag.mode === 'move') {
+    S.mouth.x = drag.m0.x + p.x - drag.p0.x; S.mouth.y = drag.m0.y + p.y - drag.p0.y;
+  } else {
+    const w = Math.abs(p.x - drag.p0.x), h = Math.abs(p.y - drag.p0.y);
+    if (w < 6 && h < 6) return;
+    S.mouth.x = (p.x + drag.p0.x) / 2; S.mouth.y = (p.y + drag.p0.y) / 2;
+    S.mouth.w = Math.max(10, w); S.mouth.h = Math.max(10, h);
+  }
+  mouthEdited();
+});
+const endDrag = () => {
+  if (drag) { drag = null; $('ok2').textContent = S.track ? '✓' : (S.isImage ? '✓' : ''); }
+};
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+
+function currentMouth(vt) {
+  const m = S.mouth;
+  if (!S.track || S.isImage) return m;
+  const t = vt == null ? video.currentTime : vt;
+  const tr = S.track, f = Math.max(0, Math.min(tr.xs.length - 1, t / tr.dt));
+  const i = Math.floor(f), j = Math.min(tr.xs.length - 1, i + 1), a = f - i;
+  return { ...m, x: tr.xs[i] * (1 - a) + tr.xs[j] * a, y: tr.ys[i] * (1 - a) + tr.ys[j] * a };
+}
+
+/* Mouth tracking: template matching on a downscaled grayscale copy of each frame. */
+$('trackBtn').addEventListener('click', runTracking);
+async function runTracking() {
+  if (S.isImage || !S.mouth) return;
+  const btn = $('trackBtn'); btn.disabled = true;
+  const prog = $('trackProg'); prog.classList.add('show');
+  setStatus('st2', 'Following the mouth…');
+  const m = S.mouth, k = Math.min(1, 360 / Math.max(S.cw, S.ch));
+  const sw = Math.round(S.cw * k), sh = Math.round(S.ch * k);
+  const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh;
+  const sctx = sc.getContext('2d', { willReadFrequently: true });
+  const dt = 1 / 12, n = Math.max(2, Math.floor(video.duration / dt) + 1);
+  const xs = new Float32Array(n), ys = new Float32Array(n);
+  const i0 = Math.min(n - 1, Math.round(S.markTime / dt));
+  const tw = Math.max(12, Math.round(m.w * k * 1.1)), th = Math.max(10, Math.round(m.h * k * 1.3));
+  const R = Math.max(5, Math.round(Math.max(tw, th) * 0.45));
+  const gray = new Float32Array(sw * sh);
+  const grab = async (t) => {
+    await seekTo(Math.min(t, video.duration - 0.01));
+    sctx.drawImage(video, 0, 0, sw, sh);
+    const d = sctx.getImageData(0, 0, sw, sh).data;
+    for (let i = 0, p = 0; i < gray.length; i++, p += 4) gray[i] = d[p] * 0.299 + d[p + 1] * 0.587 + d[p + 2] * 0.114;
+  };
+  const px = (x, y) => gray[Math.max(0, Math.min(sh - 1, y)) * sw + Math.max(0, Math.min(sw - 1, x))];
+  const extract = (cx, cy) => {
+    const out = new Float32Array(tw * th); let s = 0;
+    const x0 = Math.round(cx - tw / 2), y0 = Math.round(cy - th / 2);
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) { const v = px(x0 + x, y0 + y); out[y * tw + x] = v; s += v; }
+    const mean = s / out.length; for (let i = 0; i < out.length; i++) out[i] -= mean;
+    return out;
+  };
+  const score = (cx, cy, T) => {
+    const x0 = cx - (tw >> 1), y0 = cy - (th >> 1);
+    let s = 0, c = 0;
+    for (let y = 0; y < th; y += 2) for (let x = 0; x < tw; x += 2) { s += px(x0 + x, y0 + y); c++; }
+    const mean = s / c; let e = 0;
+    for (let y = 0; y < th; y += 2) for (let x = 0; x < tw; x += 2) e += Math.abs(px(x0 + x, y0 + y) - mean - T[y * tw + x]);
+    return e;
+  };
+  try {
+    await grab(i0 * dt);
+    const T0 = extract(m.x * k, m.y * k);
+    xs[i0] = m.x; ys[i0] = m.y;
+    let doneCount = 1;
+    for (const dir of [1, -1]) {
+      let cx = Math.round(m.x * k), cy = Math.round(m.y * k), T = T0.slice();
+      for (let i = i0 + dir; i >= 0 && i < n; i += dir) {
+        await grab(i * dt);
+        let best = Infinity, bx = cx, by = cy;
+        for (let oy = -R; oy <= R; oy++) for (let ox = -R; ox <= R; ox++) {
+          const e = score(cx + ox, cy + oy, T); if (e < best) { best = e; bx = cx + ox; by = cy + oy; }
+        }
+        cx = bx; cy = by;
+        const patch = extract(cx, cy);
+        for (let q = 0; q < T.length; q++) T[q] = T[q] * 0.8 + patch[q] * 0.1 + T0[q] * 0.1;
+        xs[i] = cx / k; ys[i] = cy / k;
+        doneCount++; prog.firstElementChild.style.width = (100 * doneCount / n).toFixed(1) + '%';
+      }
+    }
+    // Smooth out jitter
+    const smooth = (a) => { const o = a.slice(); for (let i = 0; i < a.length; i++) { let s = 0, c = 0; for (let j = -2; j <= 2; j++) { const q = i + j; if (q >= 0 && q < a.length) { s += a[q]; c++; } } o[i] = s / c; } return o; };
+    S.track = { dt, xs: smooth(xs), ys: smooth(ys) };
+    $('ok2').textContent = '✓';
+    setStatus('st2', 'Done. Scrub through the video to check the oval stays on the mouth.');
+  } catch (e) {
+    setStatus('st2', 'Tracking failed: ' + e.message, true);
+  }
+  await seekTo(S.markTime);
+  btn.disabled = false; prog.classList.remove('show');
+  draw();
+}
+
+/* ---------------- Rendering ---------------- */
+function draw() { if (S.src && !S.playing) drawScene(S.testOpen, true); }
+
+function drawScene(open, overlay, vt, speechT) {
+  if (!S.src) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(S.src, 0, 0, S.cw, S.ch);
+  const m = currentMouth(vt);
+  if (open > 0.01) applyMouth(m, open);
+  if (S.capOn && S.capText.trim()) drawCaption(S.capText.trim());
+  if (overlay) drawOverlay(m);
+}
+
+function resize(c, w, h) { if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } }
+function ellipseMask(c2, cx, cy, rx, ry, solidUntil) {
+  c2.save();
+  c2.globalCompositeOperation = 'destination-in';
+  c2.translate(cx, cy); c2.scale(1, ry / rx);
+  const g = c2.createRadialGradient(0, 0, 0, 0, 0, rx);
+  g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(solidUntil, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  c2.fillStyle = g; c2.fillRect(-rx * 4, -rx * 4, rx * 8, rx * 8);
+  c2.restore();
+}
+
+// Opens the mouth: work in a patch aligned with the mouth (rotated by head tilt),
+// draw a dark mouth inside, then drop the lower jaw over it and blend it back.
+function applyMouth(m, open) {
+  const w = m.w, h = m.h, a = m.angle * Math.PI / 180;
+  const top = Math.ceil(h * 0.9), bottom = Math.ceil(h * 1.9), jawH = h * 0.9;
+  const PW = Math.ceil(w * 1.6), PH = top + bottom, cx = PW / 2, cy = top;
+  resize(P, PW, PH); resize(Q, PW, PH); resize(J, PW, PH);
+
+  pctx.setTransform(1, 0, 0, 1, 0, 0); pctx.clearRect(0, 0, PW, PH);
+  pctx.translate(cx, cy); pctx.rotate(-a); pctx.translate(-m.x, -m.y);
+  pctx.drawImage(cv, 0, 0);
+  pctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  const d = open * S.maxOpen * h * 0.55;           // how far the jaw drops
+  qctx.setTransform(1, 0, 0, 1, 0, 0); qctx.clearRect(0, 0, PW, PH);
+  qctx.drawImage(P, 0, 0);
+
+  // Inside of the mouth
+  const rx = w * 0.34 * (0.85 + 0.15 * open), ry = d * 0.6 + 0.5, my = cy + d * 0.42;
+  qctx.save();
+  qctx.beginPath(); qctx.ellipse(cx, my, rx, ry, 0, 0, Math.PI * 2); qctx.clip();
+  const g = qctx.createRadialGradient(cx, my, 0, cx, my, Math.max(rx, ry));
+  g.addColorStop(0, '#4d1216'); g.addColorStop(0.7, '#2a0709'); g.addColorStop(1, '#120203');
+  qctx.fillStyle = g; qctx.fillRect(cx - rx, my - ry, rx * 2, ry * 2);
+  qctx.fillStyle = '#b5525f';
+  qctx.beginPath(); qctx.ellipse(cx, my + ry * 0.8, rx * 0.55, ry * 0.65, 0, 0, Math.PI * 2); qctx.fill();
+  qctx.fillStyle = 'rgba(255,255,255,0.10)';
+  qctx.beginPath(); qctx.ellipse(cx, my + ry * 0.45, rx * 0.25, ry * 0.12, 0, 0, Math.PI * 2); qctx.fill();
+  qctx.restore();
+
+  // Lower jaw, dropped down and stretched slightly
+  jctx.setTransform(1, 0, 0, 1, 0, 0); jctx.clearRect(0, 0, PW, PH);
+  jctx.drawImage(P, 0, cy, PW, jawH, 0, cy + d, PW, jawH + d * 0.2);
+  ellipseMask(jctx, cx, cy + d + jawH * 0.35, w * 0.55, jawH * 0.85, 0.6);
+  qctx.drawImage(J, 0, 0);
+
+  ellipseMask(qctx, cx, PH / 2, PW / 2, PH / 2, 0.8);
+  ctx.save(); ctx.translate(m.x, m.y); ctx.rotate(a); ctx.drawImage(Q, -cx, -cy); ctx.restore();
+}
+
+function drawOverlay(m) {
+  ctx.save();
+  ctx.translate(m.x, m.y); ctx.rotate(m.angle * Math.PI / 180);
+  const lw = Math.max(2, S.cw / 400);
+  ctx.lineWidth = lw * 2.2; ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.ellipse(0, 0, m.w / 2, m.h / 2, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.lineWidth = lw; ctx.strokeStyle = '#FFB27A';
+  ctx.beginPath(); ctx.ellipse(0, 0, m.w / 2, m.h / 2, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([lw * 3, lw * 3]); ctx.strokeStyle = '#fff';
+  ctx.beginPath(); ctx.moveTo(-m.w / 2, 0); ctx.lineTo(m.w / 2, 0); ctx.stroke();
+  ctx.restore();
+}
+
+function drawCaption(text) {
+  const fs = Math.round(Math.max(18, S.ch * 0.06));
+  ctx.save();
+  ctx.font = `800 ${fs}px ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.lineJoin = 'round';
+  const words = text.split(/\s+/), lines = []; let cur = '';
+  for (const wd of words) {
+    const t = cur ? cur + ' ' + wd : wd;
+    if (ctx.measureText(t).width > S.cw * 0.9 && cur) { lines.push(cur); cur = wd; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  lines.forEach((ln, i) => {
+    const y = S.ch - fs * 0.7 - (lines.length - 1 - i) * fs * 1.15;
+    ctx.lineWidth = fs * 0.18; ctx.strokeStyle = '#000'; ctx.strokeText(ln, S.cw / 2, y);
+    ctx.fillStyle = '#fff'; ctx.fillText(ln, S.cw / 2, y);
+  });
+  ctx.restore();
+}
+
+/* ---------------- Step 3: voice ---------------- */
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.id === b.dataset.tab));
+}));
+
+let micRec = null, micTimer = null;
+$('recBtn').addEventListener('click', async () => {
+  const btn = $('recBtn');
+  if (micRec && micRec.state === 'recording') { micRec.stop(); return; }
+  ensureAC();
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) { setStatus('st3', 'Microphone access was blocked. Allow it in your browser, or use the other tabs.', true); return; }
+  const chunks = [];
+  micRec = new MediaRecorder(stream);
+  micRec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  micRec.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    clearInterval(micTimer); $('recTime').textContent = '';
+    btn.textContent = '● Record again'; btn.classList.remove('rec'); btn.classList.add('primary');
+    try {
+      const buf = await decode(await new Blob(chunks, { type: micRec.mimeType }).arrayBuffer());
+      setVoice(buf, 'Your recording');
+    } catch (e) { setStatus('st3', "Couldn't read the recording. Try again.", true); }
+  };
+  micRec.start();
+  const t0 = Date.now();
+  micTimer = setInterval(() => { $('recTime').textContent = ((Date.now() - t0) / 1000).toFixed(1) + 's'; }, 100);
+  btn.textContent = '■ Stop'; btn.classList.add('rec'); btn.classList.remove('primary');
+  setStatus('st3', 'Recording… speak now.');
+});
+
+$('audPick').addEventListener('click', () => $('audFile').click());
+$('audFile').addEventListener('change', async () => {
+  const f = $('audFile').files[0]; $('audFile').value = '';
+  if (!f) return;
+  ensureAC();
+  try { setVoice(await decode(await f.arrayBuffer()), f.name); }
+  catch (e) { setStatus('st3', "Couldn't read that audio file. Try MP3, M4A or WAV.", true); }
+});
+
+function decode(ab) {
+  return new Promise((res, rej) => { const p = ac.decodeAudioData(ab, res, rej); if (p && p.catch) p.catch(rej); });
+}
+
+$('synthBtn').addEventListener('click', async () => {
+  const text = $('say').value.trim();
+  if (!text) { setStatus('st3', 'Type something for your pet to say first.', true); return; }
+  ensureAC();
+  $('synthBtn').disabled = true; setStatus('st3', 'Making the voice…');
+  try {
+    const buf = await synthPetSpeak(text, $('voicePreset').value);
+    setVoice(buf, 'Cartoon voice');
+    if (!$('capText').value) { $('capText').value = text; S.capText = text; }
+  } catch (e) { setStatus('st3', "Couldn't make the voice: " + e.message, true); }
+  $('synthBtn').disabled = false;
+});
+
+// Cartoon "pet-speak": one sung syllable per vowel group, shaped by vowel formants.
+const VOWEL_FORMANTS = { a: [780, 1250], e: [520, 1850], i: [320, 2250], o: [520, 900], u: [360, 820], y: [330, 2100] };
+const PRESETS = {
+  bigdog: { pitch: 105, formant: 0.82, rate: 0.92 },
+  dog:    { pitch: 175, formant: 1.0,  rate: 1.0 },
+  cat:    { pitch: 290, formant: 1.18, rate: 1.05 },
+  kitten: { pitch: 420, formant: 1.35, rate: 1.12 },
+};
+async function synthPetSpeak(text, presetName) {
+  const pr = PRESETS[presetName] || PRESETS.dog;
+  const sr = 44100;
+  const tokens = text.match(/[\p{L}\p{N}']+|[.!?,;:]/gu) || [];
+  const events = []; let t = 0.12;
+  let rnd = 1; const rand = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+  const sentenceEndIdx = (i) => { for (let j = i + 1; j < tokens.length; j++) if (/[.!?]/.test(tokens[j])) return tokens[j]; return '.'; };
+  tokens.forEach((tok, ti) => {
+    if (/^[.!?]$/.test(tok)) { t += 0.32 / pr.rate; return; }
+    if (/^[,;:]$/.test(tok)) { t += 0.16 / pr.rate; return; }
+    const sylls = tok.toLowerCase().match(/[^aeiouy]*[aeiouy]+(?:[^aeiouy]+$)?/g) || [tok.toLowerCase()];
+    const end = sentenceEndIdx(ti);
+    const lastWordOfSentence = !tokens[ti + 1] || /[.!?]/.test(tokens[ti + 1]);
+    sylls.forEach((sy, si) => {
+      const v = (sy.match(/[aeiouy]/) || ['a'])[0];
+      const dur = (0.13 + Math.min(sy.length, 5) * 0.018 + rand() * 0.04) / pr.rate;
+      let pitch = pr.pitch * (0.92 + rand() * 0.22);
+      const isLast = lastWordOfSentence && si === sylls.length - 1;
+      if (isLast && end === '?') pitch *= 1.35;
+      else if (isLast) pitch *= 0.85;
+      if (end === '!') pitch *= 1.12;
+      events.push({ t, dur, f: VOWEL_FORMANTS[v], pitch, cons: /^[^aeiouy]/.test(sy), loud: end === '!' ? 1.15 : 1 });
+      t += dur + 0.015;
+    });
+    t += 0.06 / pr.rate;
+  });
+  const total = t + 0.25;
+  const oc = new OfflineAudioContext(1, Math.ceil(total * sr), sr);
+  const master = oc.createGain(); master.gain.value = 0.9; master.connect(oc.destination);
+  const noiseBuf = oc.createBuffer(1, sr * 0.1, sr);
+  { const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+  for (const ev of events) {
+    const osc = oc.createOscillator(); osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(ev.pitch * 1.06, ev.t);
+    osc.frequency.linearRampToValueAtTime(ev.pitch, ev.t + ev.dur * 0.3);
+    osc.frequency.linearRampToValueAtTime(ev.pitch * 0.94, ev.t + ev.dur);
+    const env = oc.createGain(); env.gain.setValueAtTime(0, ev.t);
+    env.gain.linearRampToValueAtTime(ev.loud, ev.t + 0.025);
+    env.gain.setValueAtTime(ev.loud, ev.t + ev.dur * 0.65);
+    env.gain.linearRampToValueAtTime(0, ev.t + ev.dur);
+    osc.connect(env);
+    [[ev.f[0] * pr.formant, 1.0, 7], [ev.f[1] * pr.formant, 0.55, 9], [2600 * pr.formant, 0.18, 6]].forEach(([fq, gain, q]) => {
+      const bp = oc.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = fq; bp.Q.value = q;
+      const g = oc.createGain(); g.gain.value = gain; env.connect(bp); bp.connect(g); g.connect(master);
+    });
+    osc.start(ev.t); osc.stop(ev.t + ev.dur + 0.02);
+    if (ev.cons) {
+      const n = oc.createBufferSource(); n.buffer = noiseBuf;
+      const hp = oc.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500;
+      const ng = oc.createGain(); ng.gain.setValueAtTime(0.25, ev.t); ng.gain.exponentialRampToValueAtTime(0.001, ev.t + 0.045);
+      n.connect(hp); hp.connect(ng); ng.connect(master); n.start(ev.t); n.stop(ev.t + 0.05);
+    }
+  }
+  return normalize(await oc.startRendering());
+}
+
+function normalize(buf, target = 0.9) {
+  let peak = 0;
+  for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i])); }
+  if (peak > 0) { const k = target / peak; for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= k; } }
+  return buf;
+}
+
+// Trim leading/trailing silence so the pet doesn't sit there waiting.
+function trimSilence(buf) {
+  const d = buf.getChannelData(0), sr = buf.sampleRate;
+  let peak = 0; for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+  const th = Math.max(0.01, peak * 0.08);
+  let s = 0, e = d.length - 1;
+  while (s < d.length && Math.abs(d[s]) < th) s++;
+  while (e > s && Math.abs(d[e]) < th) e--;
+  s = Math.max(0, s - Math.round(sr * 0.08)); e = Math.min(d.length - 1, e + Math.round(sr * 0.15));
+  if (e - s < sr * 0.1) return buf;
+  const out = ac.createBuffer(buf.numberOfChannels, e - s + 1, sr);
+  for (let c = 0; c < buf.numberOfChannels; c++) out.getChannelData(c).set(buf.getChannelData(c).subarray(s, e + 1));
+  return out;
+}
+
+async function setVoice(buf, label) {
+  S.rawAudio = trimSilence(buf);
+  S.voiceLabel = label;
+  await processVoice();
+}
+
+async function processVoice() {
+  if (!S.rawAudio) return;
+  const raw = S.rawAudio, rate = S.pitch;
+  let out = raw;
+  if (Math.abs(rate - 1) > 0.001) {
+    const oc = new OfflineAudioContext(raw.numberOfChannels, Math.ceil(raw.length / rate), raw.sampleRate);
+    const s = oc.createBufferSource(); s.buffer = raw; s.playbackRate.value = rate; s.connect(oc.destination); s.start();
+    out = await oc.startRendering();
+  }
+  S.audio = normalize(out);
+  S.env = computeEnvelope(S.audio);
+  drawWave();
+  $('listenBtn').disabled = false;
+  $('ok3').textContent = '✓';
+  setStatus('st3', `${S.voiceLabel} · ${S.audio.duration.toFixed(1)}s`);
+}
+
+// Loudness envelope (100 values per second) that drives how wide the mouth opens.
+function computeEnvelope(buf) {
+  const sr = buf.sampleRate, hop = Math.round(sr / S.envRate), n = Math.ceil(buf.length / hop);
+  const chans = []; for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
+  const rms = new Float32Array(n);
+  // simple high-pass so rumble/breath doesn't hold the mouth open
+  let prevX = 0, prevY = 0; const alpha = 0.97;
+  const hp = new Float32Array(buf.length);
+  for (let i = 0; i < buf.length; i++) {
+    let x = 0; for (const ch of chans) x += ch[i]; x /= chans.length;
+    const y = alpha * (prevY + x - prevX); prevX = x; prevY = y; hp[i] = y;
+  }
+  for (let k = 0; k < n; k++) {
+    let s = 0, c = 0; const a = Math.max(0, Math.floor(k * hop - hop / 2)), b = Math.min(buf.length, Math.floor(k * hop + hop * 1.5));
+    for (let i = a; i < b; i++) { s += hp[i] * hp[i]; c++; }
+    rms[k] = c ? Math.sqrt(s / c) : 0;
+  }
+  const sorted = Array.from(rms).filter(v => v > 1e-4).sort((x, y) => x - y);
+  const ref = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 1;
+  const env = new Float32Array(n); let cur = 0;
+  for (let k = 0; k < n; k++) {
+    let v = Math.min(1.2, rms[k] / (ref || 1));
+    v = v < 0.12 ? 0 : Math.pow((v - 0.12) / 0.88, 0.75);
+    cur += (v - cur) * (v > cur ? 0.65 : 0.3);   // quick to open, a bit slower to close
+    env[k] = cur;
+  }
+  return env;
+}
+
+function drawWave() {
+  const c = $('wave'), g = c.getContext('2d'), e = S.env;
+  g.clearRect(0, 0, c.width, c.height);
+  if (!e) return;
+  const bars = 120, step = e.length / bars, bw = c.width / bars;
+  g.fillStyle = '#E2733B';
+  for (let i = 0; i < bars; i++) {
+    let mx = 0; for (let j = Math.floor(i * step); j < Math.floor((i + 1) * step); j++) mx = Math.max(mx, e[j] || 0);
+    const h = Math.max(2, Math.min(1, mx) * (c.height - 8));
+    g.fillRect(i * bw + 1, (c.height - h) / 2, bw - 2, h);
+  }
+}
+
+$('pitch').addEventListener('input', (e) => { S.pitch = parseFloat(e.target.value); $('pitcho').textContent = S.pitch.toFixed(2) + '×'; });
+$('pitch').addEventListener('change', () => processVoice());
+
+let listenSrc = null;
+$('listenBtn').addEventListener('click', async () => {
+  if (!S.audio) return;
+  ensureAC(); await ac.resume();
+  if (listenSrc) { try { listenSrc.stop(); } catch (e) {} listenSrc = null; $('listenBtn').textContent = '▶ Listen'; return; }
+  listenSrc = ac.createBufferSource(); listenSrc.buffer = S.audio; listenSrc.connect(ac.destination);
+  listenSrc.onended = () => { listenSrc = null; $('listenBtn').textContent = '▶ Listen'; };
+  listenSrc.start(); $('listenBtn').textContent = '■ Stop';
+});
+
+/* ---------------- Step 4: preview & export ---------------- */
+const bindRange = (id, key, fmt, cb) => $(id).addEventListener('input', (e) => {
+  S[key] = parseFloat(e.target.value); $(id + 'o').textContent = fmt(S[key]); cb && cb();
+});
+bindRange('offset', 'offset', v => v.toFixed(1) + 's');
+bindRange('maxOpen', 'maxOpen', v => Math.round(v * 100) + '%', draw);
+bindRange('sens', 'sens', v => v.toFixed(2));
+$('keepOrig').addEventListener('change', (e) => { S.keepOrig = e.target.checked; });
+$('capOn').addEventListener('change', (e) => { S.capOn = e.target.checked; $('capText').style.display = S.capOn ? '' : 'none'; S.capText = $('capText').value; draw(); });
+$('capText').addEventListener('input', (e) => { S.capText = e.target.value; draw(); });
+
+function opennessAt(t) {
+  const e = S.env; if (!e || t < 0) return 0;
+  const f = t * S.envRate, i = Math.floor(f);
+  if (i >= e.length - 1) return 0;
+  const v = e[i] + (e[i + 1] - e[i]) * (f - i);
+  return Math.min(1, v * S.sens);
+}
+
+let rafId = 0, voiceSrc = null, recorder = null, playEndResolve = null;
+function stopPlayback() {
+  cancelAnimationFrame(rafId);
+  if (voiceSrc) { try { voiceSrc.stop(); } catch (e) {} voiceSrc = null; }
+  if (!S.isImage && S.src) { video.pause(); video.loop = false; }
+  if (origGain) origGain.gain.value = 0;
+  const wasPlaying = S.playing;
+  S.playing = false;
+  $('playBtn').textContent = '▶ Preview';
+  $('exportBtn').disabled = false;
+  if (playEndResolve) { const r = playEndResolve; playEndResolve = null; r(); }
+  if (wasPlaying) draw();
+}
+
+async function play(recording) {
+  if (!S.src) return;
+  if (!S.audio) { setStatus('st4', 'Add a voice in step 3 first.', true); return; }
+  ensureAC(); await ac.resume();
+  stopPlayback();
+  const vdur = S.isImage ? 0 : video.duration;
+  const total = Math.max(vdur, S.offset + S.audio.duration + 0.4);
+  S.playing = true;
+  $('playBtn').textContent = '■ Stop';
+  if (!S.isImage) {
+    await seekTo(0);
+    video.loop = vdur < total - 0.05;
+    origGain.gain.value = S.keepOrig ? 1 : 0;
+    video.muted = !mediaSrc && !S.keepOrig;
+  }
+  drawScene(0, false, 0);
+  if (recording) recording.start();
+  let T0;
+  if (!S.isImage) {
+    try { await video.play(); } catch (e) { stopPlayback(); setStatus('st4', "Couldn't play the video: " + e.message, true); return; }
+  }
+  T0 = ac.currentTime;
+  voiceSrc = ac.createBufferSource(); voiceSrc.buffer = S.audio; voiceSrc.connect(voiceGain);
+  voiceSrc.start(T0 + S.offset);
+  const done = new Promise(r => { playEndResolve = r; });
+  const tick = () => {
+    if (!S.playing) return;
+    const t = ac.currentTime - T0;
+    drawScene(opennessAt(t - S.offset), false, S.isImage ? 0 : video.currentTime);
+    if (recording) recording.progress(t / total);
+    if (t >= total) { stopPlayback(); return; }
+    rafId = requestAnimationFrame(tick);
+  };
+  rafId = requestAnimationFrame(tick);
+  return done;
+}
+
+$('playBtn').addEventListener('click', () => { if (S.playing) stopPlayback(); else play(null); });
+
+function pickMime() {
+  const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4',
+                 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  return types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
+}
+
+$('exportBtn').addEventListener('click', async () => {
+  if (!S.audio) { setStatus('st4', 'Add a voice in step 3 first.', true); return; }
+  if (!cv.captureStream || !window.MediaRecorder) { setStatus('st4', "This browser can't record video. Try Chrome, Edge, Firefox or a recent Safari.", true); return; }
+  ensureAC(); await ac.resume();
+  const mime = pickMime();
+  const vStream = cv.captureStream(30);
+  const tracks = [...vStream.getVideoTracks()];
+  if (mixDest) tracks.push(...mixDest.stream.getAudioTracks());
+  const rec = new MediaRecorder(new MediaStream(tracks), mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+  const chunks = [];
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  const stopped = new Promise(r => { rec.onstop = r; });
+  const prog = $('expProg'); prog.classList.add('show'); prog.firstElementChild.style.width = '0%';
+  $('exportBtn').disabled = true; $('result').classList.remove('show');
+  setStatus('st4', 'Recording your clip in real time. Keep this tab open and visible…');
+  await play({
+    start: () => rec.start(250),
+    progress: (f) => { prog.firstElementChild.style.width = Math.min(100, f * 100).toFixed(1) + '%'; },
+  });
+  // A short pause lets the recorder flush its last frames
+  await new Promise(r => setTimeout(r, 200));
+  if (rec.state !== 'inactive') rec.stop();
+  await stopped;
+  vStream.getTracks().forEach(t => t.stop());
+  prog.classList.remove('show');
+  $('exportBtn').disabled = false;
+  const type = rec.mimeType || mime || 'video/webm';
+  const blob = new Blob(chunks, { type });
+  if (!blob.size) { setStatus('st4', 'Recording came out empty. Please try again.', true); return; }
+  const ext = type.includes('mp4') ? 'mp4' : 'webm';
+  const url = URL.createObjectURL(blob);
+  $('resVid').src = url;
+  $('dlLink').href = url; $('dlLink').download = 'talking-pet.' + ext;
+  $('result').classList.add('show');
+  const file = new File([blob], 'talking-pet.' + ext, { type });
+  const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+  $('shareBtn').hidden = !canShare;
+  $('shareBtn').onclick = () => navigator.share({ files: [file], title: 'My talking pet' }).catch(() => {});
+  setStatus('st4', `Done! ${(blob.size / 1e6).toFixed(1)} MB ${ext.toUpperCase()}.`);
+});
+
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.playing) stopPlayback(); });
+
+// Hooks for automated testing
+window.__talkingPet = { S, loadFile, setVoice, synthPetSpeak, drawScene, runTracking, play, stopPlayback, ensureAC: () => ensureAC() };
+})();
+</script>
+</body>
+</html>
