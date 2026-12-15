@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Mendoza CRM</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">Mendoza<span>CRM</span><small>Lead &amp; Client Manager</small></div>
+    <nav class="nav" id="nav">
+      <a href="#/dashboard" data-r="dashboard"><span class="ico">◧</span>Dashboard</a>
+      <a href="#/people" data-r="people"><span class="ico">👥</span>People<span class="count hidden" id="newCount"></span></a>
+      <a href="#/tasks" data-r="tasks"><span class="ico">✓</span>Tasks<span class="count hidden" id="taskCount"></span></a>
+      <a href="#/calendar" data-r="calendar"><span class="ico">▦</span>Calendar</a>
+      <a href="#/deals" data-r="deals"><span class="ico">$</span>Deals</a>
+      <div class="nav-label">Automation</div>
+      <a href="#/plans" data-r="plans"><span class="ico">↻</span>Action Plans</a>
+      <a href="#/templates" data-r="templates"><span class="ico">✉</span>Templates</a>
+      <div class="nav-label">Account</div>
+      <a href="#/settings" data-r="settings"><span class="ico">⚙</span>Settings</a>
+    </nav>
+    <div class="side-foot" id="sideFoot">Data is saved in this browser.</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <button class="btn ghost menu-btn" id="menuBtn" aria-label="Menu">☰</button>
+      <div class="search-wrap">
+        <input id="globalSearch" type="search" placeholder="Search people by name, phone, email, tag…" autocomplete="off">
+        <div class="search-results hidden" id="searchResults"></div>
+      </div>
+      <div class="spacer"></div>
+      <button class="btn" id="quickTaskBtn">+ Task</button>
+      <button class="btn primary" id="addPersonBtn">+ <span class="hide-sm">Add Person</span></button>
+    </header>
+    <section class="view" id="view"></section>
+  </main>
+</div>
+<div id="modalRoot"></div>
+<script src="app.js"></script>
+</body>
+</html>
