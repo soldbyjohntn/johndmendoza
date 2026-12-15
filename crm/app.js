@@ -237,6 +237,24 @@
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
   }
 
+  // In-app replacement for confirm()/prompt(): resolves true / the typed text, or null if cancelled.
+  function ask(message, o = {}) {
+    return new Promise((resolve) => {
+      const el = document.createElement('div'); el.className = 'modal-bg'; el.style.zIndex = 150;
+      el.innerHTML = `<form class="modal" style="max-width:420px"><div class="modal-b"><div style="font-size:15px;line-height:1.5">${esc(message)}</div>
+        ${o.input ? `<div class="f" style="margin-top:12px"><input name="v" value="${esc(o.value || '')}" placeholder="${esc(o.placeholder || '')}"></div>` : ''}</div>
+        <div class="modal-f"><button type="button" class="btn" data-no>Cancel</button><button type="submit" class="btn ${o.danger ? 'dark' : 'primary'}">${esc(o.ok || 'OK')}</button></div></form>`;
+      document.body.appendChild(el);
+      const done = (v) => { el.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+      document.addEventListener('keydown', onKey, true);
+      $('[data-no]', el).onclick = () => done(null);
+      el.addEventListener('mousedown', (e) => { if (e.target === el) done(null); });
+      $('form', el).onsubmit = (e) => { e.preventDefault(); if (!o.input) return done(true); const v = $('input', el).value.trim(); done(v || null); };
+      setTimeout(() => ($('input', el) || $('[type=submit]', el)).focus(), 30);
+    });
+  }
+
   function modal({ title, body, submit = 'Save', wide = false, onSubmit, onOpen, danger }) {
     const root = $('#modalRoot');
     root.innerHTML = `<div class="modal-bg"><form class="modal ${wide ? 'wide' : ''}" novalidate>
@@ -324,25 +342,28 @@
   }
 
   function addPerson(prefill) {
-    modal({
+    const m = modal({
       title: 'Add Person', wide: true, body: personForm(prefill), submit: 'Add Person',
       onSubmit(d) {
         if (!d.firstName.trim() && !d.lastName.trim()) { toast('Name is required'); return false; }
         const p = readPerson(d, { id: uid(), plans: [], created: new Date().toISOString(), lastContacted: null });
         const dup = findDuplicate(p);
-        if (dup && !confirm(`${fullName(dup)} already has this phone or email. Add anyway?`)) return false;
+        if (dup) { ask(`${fullName(dup)} already has this phone or email. Add anyway?`, { ok: 'Add anyway' }).then((ok) => { if (ok) { m.close(); finish(p, d); } }); return false; }
+        finish(p, d);
+      },
+    });
+    function finish(p, d) {
         S.people.push(p);
         logEvent(p.id, 'system', `Person created${p.source ? ' — source: ' + p.source : ''}`);
         if (d.planId) applyPlan(p.id, d.planId);
         save(); toast(`Added <b>${esc(fullName(p))}</b>`);
         location.hash = '#/people/' + p.id;
-      },
-    });
+    }
   }
   function editPerson(p) {
     modal({
       title: 'Edit ' + fullName(p), wide: true, body: personForm(p),
-      danger: { label: 'Delete person', onClick: () => deletePeople([p.id]) },
+      danger: { label: 'Delete person', onClick: () => { deletePeople([p.id]); } },
       onSubmit(d) {
         const prev = p.stage; readPerson(d, p);
         if (prev !== p.stage) logEvent(p.id, 'stage', `Stage changed: ${prev} → ${p.stage}`);
@@ -351,12 +372,15 @@
     });
   }
   function deletePeople(ids) {
-    if (!confirm(`Permanently delete ${ids.length} ${ids.length === 1 ? 'person' : 'people'} and all their history? (Tip: move to Trash instead to keep history.)`)) return false;
+    return ask(`Permanently delete ${ids.length} ${ids.length === 1 ? 'person' : 'people'} and all their history? Tip: move to Trash instead to keep history.`, { ok: 'Delete', danger: true }).then((ok) => {
+    if (!ok) return false;
     const set = new Set(ids);
     S.people = S.people.filter((p) => !set.has(p.id));
     ['events', 'tasks', 'appts', 'deals'].forEach((k) => { S[k] = S[k].filter((x) => !set.has(x.personId)); });
     save(); toast('Deleted');
     if (location.hash.startsWith('#/people/')) location.hash = '#/people'; else render();
+    return true;
+    });
   }
 
   function taskForm(t) {
@@ -584,11 +608,11 @@
     });
     const clr = $('[data-clear]', v); if (clr) clr.onclick = () => { listState.f = {}; listState.smart = null; history.replaceState(null, '', '#/people'); render(); };
     const ss = $('[data-savesmart]', v); if (ss) ss.onclick = () => {
-      const name = prompt('Name this Smart List:'); if (!name) return;
+      ask('Name this Smart List:', { input: true, placeholder: 'e.g. Hot STR buyers', ok: 'Save' }).then((name) => { if (!name) return;
       const sl = { id: uid(), name: name.trim(), filter: Object.assign({}, listState.f) }; S.smartLists.push(sl); save();
-      location.hash = '#/people?smart=' + sl.id;
+      location.hash = '#/people?smart=' + sl.id; });
     };
-    const ds = $('[data-delsmart]', v); if (ds) ds.onclick = () => { if (!confirm('Delete this Smart List? (People are not affected.)')) return; S.smartLists = S.smartLists.filter((x) => x.id !== listState.smart); listState.smart = null; listState.f = {}; save(); location.hash = '#/people'; };
+    const ds = $('[data-delsmart]', v); if (ds) ds.onclick = () => ask('Delete this Smart List? People are not affected.', { ok: 'Delete', danger: true }).then((ok) => { if (!ok) return; S.smartLists = S.smartLists.filter((x) => x.id !== listState.smart); listState.smart = null; listState.f = {}; save(); location.hash = '#/people'; });
     $$('[data-sort]', v).forEach((th) => th.onclick = () => { const k = th.dataset.sort; if (listState.sort === k) listState.dir *= -1; else { listState.sort = k; listState.dir = k === 'name' || k === 'stage' ? 1 : -1; } render(); });
     $$('[data-sel]', v).forEach((c) => c.onchange = () => { c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); render(); });
     const sa = $('[data-selall]', v); if (sa) sa.onchange = () => { rows.forEach((r) => sa.checked ? sel.add(r.id) : sel.delete(r.id)); render(); };
@@ -598,9 +622,9 @@
     if (sel.size) {
       $('[data-bulk=stage]', v).onchange = (e) => { const st = e.target.value; if (!st) return; sel.forEach((id) => { const p = person(id); if (p && p.stage !== st) { logEvent(id, 'stage', `Stage changed: ${p.stage} → ${st}`); p.stage = st; } }); save(); toast(`Updated ${sel.size} people`); render(); };
       $('[data-bulk=plan]', v).onchange = (e) => { const pid = e.target.value; if (!pid) return; sel.forEach((id) => applyPlan(id, pid)); save(); toast(`Action plan started for ${sel.size} people`); render(); };
-      $('[data-bulk-tag]', v).onclick = () => { const tg = prompt('Tag to add:'); if (!tg) return; sel.forEach((id) => { const p = person(id); if (p && !p.tags.includes(tg.trim())) p.tags.push(tg.trim()); }); save(); render(); };
+      $('[data-bulk-tag]', v).onclick = () => ask(`Add a tag to ${sel.size} people:`, { input: true, ok: 'Add tag' }).then((tg) => { if (!tg) return; sel.forEach((id) => { const p = person(id); if (p && !p.tags.includes(tg)) p.tags.push(tg); }); save(); render(); });
       $('[data-bulk-trash]', v).onclick = () => { sel.forEach((id) => { const p = person(id); if (p) p.stage = 'Trash'; }); sel.clear(); save(); render(); };
-      $('[data-bulk-delete]', v).onclick = () => { deletePeople([...sel]); sel.clear(); };
+      $('[data-bulk-delete]', v).onclick = () => deletePeople([...sel]).then((ok) => { if (ok) { sel.clear(); render(); } });
       $('[data-bulk-clear]', v).onclick = () => { sel.clear(); render(); };
     }
   }
@@ -738,13 +762,13 @@
     const v = view();
     $('[data-stage]', v).onchange = (e) => { const prev = p.stage; p.stage = e.target.value; logEvent(p.id, 'stage', `Stage changed: ${prev} → ${p.stage}`); save(); render(); };
     $('[data-edit]', v).onclick = () => editPerson(p);
-    $('[data-addtag]', v).onclick = () => { const tg = prompt('Add tag:'); if (tg && tg.trim() && !p.tags.includes(tg.trim())) { p.tags.push(tg.trim()); save(); render(); } };
+    $('[data-addtag]', v).onclick = () => ask('Add tag:', { input: true, ok: 'Add' }).then((tg) => { if (tg && !p.tags.includes(tg)) { p.tags.push(tg); save(); render(); } });
     $$('[data-rmtag]', v).forEach((b) => b.onclick = () => { p.tags = p.tags.filter((x) => x !== b.dataset.rmtag); save(); render(); });
     $$('[data-tab]', v).forEach((b) => b.onclick = () => { composerTab = b.dataset.tab; render(); });
-    $$('[data-delev]', v).forEach((b) => b.onclick = () => { if (confirm('Delete this timeline entry?')) { S.events = S.events.filter((x) => x.id !== b.dataset.delev); save(); render(); } });
+    $$('[data-delev]', v).forEach((b) => b.onclick = () => ask('Delete this timeline entry?', { ok: 'Delete', danger: true }).then((ok) => { if (ok) { S.events = S.events.filter((x) => x.id !== b.dataset.delev); save(); render(); } }));
     $$('[data-edittask]', v).forEach((b) => b.onclick = () => editTask(S.tasks.find((x) => x.id === b.dataset.edittask)));
     $$('[data-usetpl]', v).forEach((b) => b.onclick = () => { const tp = S.templates.find((x) => x.id === b.dataset.usetpl); if (!tp) return; composerTab = tp.type; render(); fillTemplate(tp, p); });
-    $$('[data-stopplan]', v).forEach((b) => b.onclick = () => { if (confirm('Stop this action plan? Its open tasks will be removed.')) { stopPlan(p.id, b.dataset.stopplan); save(); render(); } });
+    $$('[data-stopplan]', v).forEach((b) => b.onclick = () => ask('Stop this action plan? Its open tasks will be removed.', { ok: 'Stop plan', danger: true }).then((ok) => { if (ok) { stopPlan(p.id, b.dataset.stopplan); save(); render(); } }));
     $('[data-applyplan]', v).onchange = (e) => { if (!e.target.value) return; const n = applyPlan(p.id, e.target.value); save(); render(); toast(`Plan started · ${n} tasks scheduled`); };
     $('[data-newappt]', v).onclick = () => editAppt(null, { personId: p.id });
     $('[data-newdeal]', v).onclick = () => editDeal(null, { personId: p.id, name: fullName(p) + ' — ' });
@@ -774,10 +798,12 @@
   }
   function maybeFollowUp(p) {
     const has = S.tasks.some((x) => x.personId === p.id && !x.done && x.due >= todayStr());
-    if (!has && confirm(`No answer. Schedule a follow-up call with ${p.firstName || fullName(p)} tomorrow?`)) {
+    if (has) return;
+    ask(`No answer. Schedule a follow-up call with ${p.firstName || fullName(p)} tomorrow?`, { ok: 'Schedule' }).then((ok) => {
+      if (!ok) return;
       S.tasks.push({ id: uid(), personId: p.id, title: 'Follow-up call', type: 'Call', due: addDays(todayStr(), 1), done: false });
       save(); render(); toast('Follow-up scheduled for tomorrow');
-    }
+    });
   }
 
   // Quick contact from any list: open tel/sms/mailto and jump to the composer
@@ -907,7 +933,7 @@
         <div class="step sub" style="font-size:12px"><span>Day</span><span>Type</span><span>Step</span><span>Template</span><span></span></div>
         <div id="steps">${pl.steps.map(stepRow).join('')}</div><button type="button" class="btn sm" id="addStep">+ Add step</button>
         <div class="hint">Day 0 = the day the plan is started. Editing a plan doesn't change tasks already scheduled.</div>`,
-      danger: isNew ? null : { label: 'Delete plan', onClick: () => { if (!confirm('Delete this plan? Scheduled tasks remain.')) return false; S.plans = S.plans.filter((x) => x.id !== pl.id); save(); render(); } },
+      danger: isNew ? null : { label: 'Delete plan', onClick: () => { ask('Delete this plan? Tasks already scheduled remain.', { ok: 'Delete', danger: true }).then((ok) => { if (ok) { S.plans = S.plans.filter((x) => x.id !== pl.id); save(); render(); } }); } },
       onOpen(form) {
         const wire = () => $$('[data-rmstep]', form).forEach((b) => b.onclick = () => b.closest('.step').remove());
         $('#addStep', form).onclick = () => { $('#steps', form).insertAdjacentHTML('beforeend', stepRow({ day: 1, type: 'Call', title: '', templateId: '' })); wire(); };
@@ -980,18 +1006,17 @@
     $('[data-restore]', v).onclick = () => {
       const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
       inp.onchange = () => inp.files[0] && inp.files[0].text().then((txt) => {
-        try { const d = JSON.parse(txt); if (!Array.isArray(d.people)) throw new Error('Not a CRM backup');
-          if (!confirm(`Replace current data with backup (${d.people.length} people)?`)) return;
-          localStorage.setItem(STORE_KEY, JSON.stringify(d)); S = load(); save(); toast('Backup restored'); render();
-        } catch (err) { alert('Could not restore: ' + err.message); }
+        let d; try { d = JSON.parse(txt); if (!Array.isArray(d.people)) throw new Error('Not a CRM backup'); } catch (err) { toast('Could not restore: ' + esc(err.message)); return; }
+        ask(`Replace current data with this backup (${d.people.length} people)?`, { ok: 'Restore', danger: true }).then((ok) => {
+          if (!ok) return; try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); S = load(); } catch (e) { S = d; } save(); toast('Backup restored'); render(); });
       });
       inp.click();
     };
     $('[data-clearsample]', v).onclick = () => {
-      if (!confirm('Erase ALL people, tasks, deals and history? Settings, templates and action plans are kept. Download a backup first if unsure.')) return;
-      Object.assign(S, { people: [], events: [], tasks: [], appts: [], deals: [], smartLists: [], seeded: false }); save(); toast('All data cleared'); render();
+      ask('Erase ALL people, tasks, deals and history? Settings, templates and action plans are kept. Download a backup first if unsure.', { ok: 'Erase everything', danger: true }).then((ok) => { if (!ok) return;
+      Object.assign(S, { people: [], events: [], tasks: [], appts: [], deals: [], smartLists: [], seeded: false }); save(); toast('All data cleared'); render(); });
     };
-    $('[data-sample]', v).onclick = () => { if (!confirm('Replace everything with sample data?')) return; S = seed(); save(); toast('Sample data loaded'); render(); };
+    $('[data-sample]', v).onclick = () => ask('Replace everything with sample data?', { ok: 'Load sample', danger: true }).then((ok) => { if (!ok) return; S = seed(); save(); toast('Sample data loaded'); render(); });
   }
 
   // ---------- global search ----------
@@ -1058,7 +1083,7 @@
   $('#quickTaskBtn').onclick = () => editTask(null, route.name === 'person' ? { personId: route.id } : {});
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
   setupSearch();
-  if (!localStorage.getItem(STORE_KEY)) save();
+  try { if (!localStorage.getItem(STORE_KEY)) save(); } catch (e) { /* storage unavailable: run in memory */ }
   updateBadges();
   render();
 })();
