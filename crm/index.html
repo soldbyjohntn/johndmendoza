@@ -1,48 +1,44 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
+<meta name="claude:search" content="Mendoza CRM: real estate leads, people, tasks, calendar, deals, lead inbox, reports, action plans and templates">
 <title>Mendoza CRM</title>
-<meta name="claude:search" content="A real-estate CRM for managing leads and clients, in the style of Follow Up Boss. Track people by stage, log calls, texts, emails and notes on a timeline, schedule tasks and appointments, run drip action plans, and move deals through a drag-and-drop pipeline. Black and gold sidebar with a light working area.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600&family=DM+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="app">
-  <aside class="sidebar" id="sidebar">
-    <div class="brand">Mendoza<span>CRM</span><small>Lead &amp; Client Manager</small></div>
-    <nav class="nav" id="nav">
-      <a href="#/dashboard" data-r="dashboard"><span class="ico">◧</span>Dashboard</a>
-      <a href="#/people" data-r="people"><span class="ico">👥</span>People<span class="count hidden" id="newCount"></span></a>
-      <a href="#/tasks" data-r="tasks"><span class="ico">✓</span>Tasks<span class="count hidden" id="taskCount"></span></a>
-      <a href="#/calendar" data-r="calendar"><span class="ico">▦</span>Calendar</a>
-      <a href="#/deals" data-r="deals"><span class="ico">$</span>Deals</a>
-      <div class="nav-label">Automation</div>
-      <a href="#/plans" data-r="plans"><span class="ico">↻</span>Action Plans</a>
-      <a href="#/templates" data-r="templates"><span class="ico">✉</span>Templates</a>
-      <div class="nav-label">Account</div>
-      <a href="#/settings" data-r="settings"><span class="ico">⚙</span>Settings</a>
-    </nav>
-    <div class="side-foot" id="sideFoot">Data is saved in this browser.</div>
+  <aside id="sidebar" aria-label="Main menu">
+    <a class="brand" href="#home"><span class="mark">M</span><span class="brand-t"><b>Mendoza</b><i>CRM</i></span></a>
+    <nav id="nav"></nav>
+    <div class="spacer"></div>
+    <div id="syncStatus" class="sync" role="status"></div>
   </aside>
-  <main class="main">
+  <div class="main">
     <header class="topbar">
-      <button class="btn ghost menu-btn" id="menuBtn" aria-label="Menu">☰</button>
+      <a class="mark sm-only" href="#home" aria-label="Home">M</a>
       <div class="search-wrap">
-        <input id="globalSearch" type="search" placeholder="Search people by name, phone, email, tag…" autocomplete="off">
-        <div class="search-results hidden" id="searchResults"></div>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input type="search" id="globalSearch" placeholder="Search people or jump to a page" aria-label="Search people or jump to a page" autocomplete="off">
+        <kbd class="hide-sm">/</kbd>
+        <div id="searchResults" class="search-results hidden"></div>
       </div>
-      <div class="spacer"></div>
-      <button class="btn" id="quickTaskBtn">+ Task</button>
-      <button class="btn primary" id="addPersonBtn">+ <span class="hide-sm">Add Person</span></button>
+      <button class="btn" id="quickTaskBtn" type="button"></button>
+      <button class="btn primary" id="addPersonBtn" type="button" aria-label="Add Person"></button>
     </header>
-    <section class="view" id="view"></section>
-  </main>
+    <div id="banner" class="banner hidden" role="alert"></div>
+    <main id="view" tabindex="-1"></main>
+  </div>
+  <nav id="tabbar" class="tabbar" aria-label="Quick menu"></nav>
+  <div id="scrim" class="hidden"></div>
 </div>
 <div id="modalRoot"></div>
+<script src="store.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
