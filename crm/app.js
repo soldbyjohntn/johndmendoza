@@ -409,7 +409,7 @@
         <div class="f"><label>Closing date</label><input type="date" name="closeDate" value="${esc(dl.closeDate)}"></div>
         <div class="f"><label>Price</label><input type="number" inputmode="numeric" name="price" value="${esc(dl.price)}"></div>
         <div class="f"><label>Commission %</label><input type="number" step="0.01" inputmode="decimal" name="commission" value="${esc(dl.commission)}"></div></div>`,
-      danger: isNew ? null : { label: 'Delete', onClick: () => { S.deals = S.deals.filter((x) => x.id !== dl.id); save(); render(); } },
+      danger: isNew ? null : { label: 'Delete', onClick: () => { S.deals = S.deals.filter((x) => x.id !== dl.id); save(); if (route.startsWith('deal-')) go('deals'); else render(); } },
       onSubmit(d) {
         if (!d.name.trim()) { toast('Give the deal a name'); return false; }
         const prev = dl.stage;
@@ -464,6 +464,7 @@
     stale = false;
     const views = { home: renderHome, people: renderPeople, tasks: renderTasks, calendar: renderCalendar, deals: renderDeals, inbox: renderInbox, reports: renderReports, plans: renderPlans, templates: renderTemplates, setup: renderSetup };
     if (route.startsWith('person-')) renderPerson(route.slice(7));
+    else if (route.startsWith('deal-')) renderDeal(route.slice(5));
     else { if (!views[route]) route = 'home'; views[route](); }
     updateChrome();
     $('#sidebar').classList.remove('open'); $('#scrim').classList.add('hidden');
@@ -477,11 +478,13 @@
     return { icon: 'cloud', text: 'Saved to the cloud', cls: 'ok' };
   }
   function updateChrome() {
-    const navKey = route.startsWith('person-') ? 'people' : route;
+    const navKey = route.startsWith('person-') ? 'people' : route.startsWith('deal-') ? 'deals' : route;
     $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
     const nl = S.people.filter(isNewLead).length; const od = overdueTasks().length + dueTodayTasks().length;
     $$('[data-count=new]').forEach((el) => { el.textContent = nl; el.classList.toggle('hidden', !nl); });
     $$('[data-count=tasks]').forEach((el) => { el.textContent = od; el.classList.toggle('hidden', !od); });
+    const at = attention(); const dn = at.overdue.length + at.today.length;
+    $$('[data-count=deals]').forEach((el) => { el.textContent = dn; el.classList.toggle('hidden', !dn); });
     $$('[data-nav=inbox]').forEach((el) => el.classList.toggle('hidden', !has.gmail));
     const si = statusInfo();
     $('#syncStatus').className = 'sync ' + si.cls; $('#syncStatus').innerHTML = ic(si.icon) + `<span>${esc(si.text)}</span>`;
@@ -550,6 +553,7 @@
         <a class="card stat" href="#deals"><div class="n">${money(open.reduce((s, d) => s + gci(d), 0))}</div><div class="l">Pipeline commission, ${plural(open.length, 'deal')}</div></a>
         <a class="card stat" href="#reports"><div class="n">${money(closedYr.reduce((s, d) => s + gci(d), 0))}</div><div class="l">Closed in ${yr}, ${plural(closedYr.length, 'deal')}</div></a>
       </div>
+      ${homeAttention()}
       <div class="grid g-2">
         <div class="card"><div class="card-h"><h2>New leads</h2><span class="sub">Not contacted yet</span><div class="spacer"></div>${has.gmail ? `<a class="btn sm" href="#inbox">${ic('inbox')} Check Gmail</a>` : ''}</div>
           ${newLeads.length ? newLeads.slice(0, 6).map((p) => personRow(p, `${esc(p.source || 'No source')} · came in ${ago(p.created).toLowerCase()}`)).join('') + (newLeads.length > 6 ? `<a class="row more" href="#people" data-list="new">See all ${newLeads.length}</a>` : '') : '<div class="empty">Every new lead has been contacted.</div>'}
@@ -679,9 +683,9 @@
     if (cell || row.length) { row.push(cell); rows.push(row); }
     return rows.filter((r) => r.some((x) => x.trim()));
   }
-  function pickFile(accept, cb) {
+  function pickFile(accept, cb, raw) {
     const inp = document.createElement('input'); inp.type = 'file'; inp.accept = accept; inp.style.display = 'none'; inp.id = 'filePick';
-    inp.onchange = () => { const f = inp.files[0]; inp.remove(); if (f) f.text().then(cb, () => notice('That file could not be read.')); };
+    inp.onchange = () => { const f = inp.files[0]; inp.remove(); if (!f) return; if (raw) cb(f); else f.text().then(cb, () => notice('That file could not be read.')); };
     const old = $('#filePick'); if (old) old.remove();
     document.body.appendChild(inp); inp.click();
   }
@@ -881,6 +885,7 @@
     const byDay = {};
     S.appts.forEach((a) => { const d = a.start.slice(0, 10); (byDay[d] = byDay[d] || []).push({ kind: 'appt', o: a, sort: a.start }); });
     S.tasks.forEach((x) => { if (!x.done) (byDay[x.due] = byDay[x.due] || []).push({ kind: 'task', o: x, sort: x.due + 'Z' }); });
+    S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items)) d.ct.items.forEach((x) => { if (x.status === 'confirmed' && x.confirmedDue) { const k = x.confirmedDue.slice(0, 10); (byDay[k] = byDay[k] || []).push({ kind: 'dl', o: x, d, sort: x.confirmedDue }); } }); });
     Object.values(byDay).forEach((l) => l.sort((a, b) => a.sort.localeCompare(b.sort)));
     const agendaDays = Object.keys(byDay).filter((d) => d.slice(0, 7) === calMonth && (calMonth !== t.slice(0, 7) || d >= t)).sort();
     view().innerHTML = `
@@ -891,18 +896,18 @@
         ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => `<div class="dow">${d}</div>`).join('')}
         ${days.map((d) => { const items = byDay[d] || []; return `<div class="day ${d.slice(0, 7) !== calMonth ? 'other' : ''} ${d === t ? 'today' : ''}" data-day="${d}">
           <span class="num">${Number(d.slice(8))}</span>
-          ${items.slice(0, 3).map((it) => it.kind === 'appt' ? `<div class="item appt" data-appt="${it.o.id}"><span>${fmtTime(it.o.start)} ${esc(it.o.title)}</span></div>` : `<div class="item task" data-edittask="${it.o.id}"><span>${esc(it.o.title)}</span></div>`).join('')}
+          ${items.slice(0, 3).map((it) => it.kind === 'appt' ? `<div class="item appt" data-appt="${it.o.id}"><span>${fmtTime(it.o.start)} ${esc(it.o.title)}</span></div>` : it.kind === 'dl' ? `<div class="item dl" data-godeal="${esc(it.d.id)}"><span>${esc(it.o.name)}</span></div>` : `<div class="item task" data-edittask="${it.o.id}"><span>${esc(it.o.title)}</span></div>`).join('')}
           ${items.length > 3 ? `<div class="morec">+${items.length - 3} more</div>` : ''}</div>`; }).join('')}
       </div></div>
-      <div class="legend"><span><i class="k-appt"></i>Appointment</span><span><i class="k-task"></i>Task due</span><span class="sub">Pick a day to add an appointment.</span></div>
+      <div class="legend"><span><i class="k-appt"></i>Appointment</span><span><i class="k-task"></i>Task due</span><span><i class="k-dl"></i>Confirmed contract deadline</span><span class="sub">Pick a day to add an appointment.</span></div>
       <div class="card"><div class="card-h"><h2>${calMonth === t.slice(0, 7) ? 'Rest of this month' : 'This month'}</h2></div>
-        ${agendaDays.length ? agendaDays.map((d) => `<div class="agenda-day">${parseDate(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}${d === t ? ' · Today' : ''}</div>` + byDay[d].map((it) => { const p = person(it.o.personId); return it.kind === 'appt'
+        ${agendaDays.length ? agendaDays.map((d) => `<div class="agenda-day">${parseDate(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}${d === t ? ' · Today' : ''}</div>` + byDay[d].map((it) => { const p = person(it.o.personId); if (it.kind === 'dl') return `<div class="row" data-godeal="${esc(it.d.id)}"><span class="dot k-dl"></span><div class="grow"><div class="t">${esc(it.o.name)}</div><div class="m">Contract deadline · ${esc(it.d.name)} · ${esc(fmtTime(it.o.confirmedDue))} ${tzShort(it.d.ct.tz)}</div></div></div>`; return it.kind === 'appt'
           ? `<div class="row" data-appt="${it.o.id}"><span class="dot k-appt"></span><div class="grow"><div class="t">${esc(it.o.title)}</div><div class="m">${fmtTime(it.o.start)}${p ? ' · ' + esc(fullName(p)) : ''}${it.o.location ? ' · ' + esc(it.o.location) : ''}</div></div></div>`
           : `<div class="row" data-edittask="${it.o.id}"><span class="dot k-task"></span><div class="grow"><div class="t">${esc(it.o.title)}</div><div class="m">${esc(it.o.type || 'Task')}${p ? ' · ' + esc(fullName(p)) : ''}</div></div></div>`; }).join('')).join('') : '<div class="empty">Nothing scheduled.</div>'}
       </div>`;
     const v = view();
     $$('[data-cal]', v).forEach((b) => b.onclick = () => { const n = Number(b.dataset.cal); calMonth = n ? dateStr(new Date(y, m - 1 + n, 1)).slice(0, 7) : t.slice(0, 7); render(); });
-    $$('[data-day]', v).forEach((c) => c.onclick = (e) => { if (e.target.closest('[data-appt],[data-edittask]')) return; editAppt(null, { start: `${c.dataset.day}T10:00` }); });
+    $$('[data-day]', v).forEach((c) => c.onclick = (e) => { if (e.target.closest('[data-appt],[data-edittask],[data-godeal]')) return; editAppt(null, { start: `${c.dataset.day}T10:00` }); });
   }
 
   // ---------- Deals ----------
@@ -926,15 +931,15 @@
         <div class="col-h"><div class="t"><span>${esc(stg)}</span><span class="sub">${list.length}</span></div><div class="m">${money(list.reduce((a, d) => a + (Number(d.price) || 0), 0))} · ${money(list.reduce((a, d) => a + gci(d), 0))} commission</div></div>
         <div class="col-b">${list.map((d) => { const p = person(d.personId); return `<div class="dcard" draggable="true" data-deal="${d.id}" tabindex="0">
           <div class="t">${esc(d.name)}</div><div class="m"><span>${esc(d.type || '')}</span><span>${money(d.price)}</span></div>
-          <div class="m"><span>${p ? esc(fullName(p)) : ''}</span><span>${d.closeDate ? (stg === 'Closed' ? 'Closed ' : 'Closes ') + fmtDate(d.closeDate) : ''}</span></div></div>`; }).join('') || '<div class="col-empty">Drop a deal here</div>'}</div></div>`; }).join('')}
-      </div><p class="sub hint-line">Drag a card to another column to move it, or open it to change the stage.</p>`;
+          <div class="m"><span>${p ? esc(fullName(p)) : ''}</span><span>${d.closeDate ? (stg === 'Closed' ? 'Closed ' : 'Closes ') + fmtDate(d.closeDate) : ''}</span></div>${dealChips(d)}</div>`; }).join('') || '<div class="col-empty">Drop a deal here</div>'}</div></div>`; }).join('')}
+      </div><p class="sub hint-line">Drag a card to another column to move it. Open a card for its Contract Timeline and deadlines.</p>`;
     const v = view();
     $('[data-dtype]', v).onchange = (e) => { dealType = e.target.value; e.target.blur(); render(); };
     let dragId = null;
     $$('.dcard', v).forEach((c) => {
       c.addEventListener('dragstart', (e) => { dragId = c.dataset.deal; c.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId); });
       c.addEventListener('dragend', () => c.classList.remove('dragging'));
-      c.addEventListener('keydown', (e) => { if (e.key === 'Enter') editDeal(S.deals.find((x) => x.id === c.dataset.deal)); });
+      c.addEventListener('keydown', (e) => { if (e.key === 'Enter') go('deal-' + c.dataset.deal); });
     });
     $$('.col', v).forEach((col) => {
       col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('over'); });
@@ -1159,6 +1164,636 @@
     }));
   }
 
+  // ---------- Contract Timeline ----------
+  // Dotloop stays the source of truth. Nothing here sends a notice, contacts anyone or changes Dotloop.
+  const D = window.CRMDates;
+  const TZS = [{ value: 'America/New_York', label: 'Eastern Time (ET)' }, { value: 'America/Chicago', label: 'Central Time (CT)' }];
+  const tzShort = (tz) => (tz === 'America/Chicago' ? 'CT' : 'ET');
+  const DOC_KINDS = [{ value: 'contract', label: 'Purchase and Sale Agreement' }, { value: 'counter', label: 'Counteroffer' }, { value: 'amendment', label: 'Amendment' }, { value: 'notice', label: 'Notice' }, { value: 'other', label: 'Other document' }];
+  const DOC_STATUS = [{ value: 'unknown', label: 'Not sure yet' }, { value: 'signed', label: 'Signed by everyone who must sign' }, { value: 'unsigned', label: 'Not fully signed' }];
+  const OWES = ['Buyer', 'Seller', 'Buyer and Seller', "Buyer's lender", 'Title / closing company', 'Me (agent)', 'Other agent', 'Other'];
+  const ROLLS = [{ value: 'next', label: 'Weekend or federal holiday moves it to the next business day' }, { value: 'next_wk', label: 'Weekend moves it to the next business day (holidays do not)' }, { value: 'prev', label: 'Weekend or federal holiday moves it to the previous business day' }, { value: 'none', label: 'No adjustment: it stays on the date' }];
+  const CUSTOM = ['Septic inspection or permit', 'Survey', 'Access or easement', 'Utilities', 'STR due diligence', 'HOA documents', 'Title review', 'Final walk-through'];
+  const ctDoc = (ct, id) => (ct.docs || []).find((x) => x.id === id);
+  const docKind = (k) => (DOC_KINDS.find((x) => x.value === k) || DOC_KINDS[4]).label;
+  const fmtDue = (due, tz) => (due ? `${D.long(due)}, ${fmtTime(due)} ${tzShort(tz)}` : '');
+  const nowStamp = () => new Date().toISOString();
+  function ctLog(d, text) { d.ct.log = (d.ct.log || []).concat([{ at: nowStamp(), text }]).slice(-200); }
+  function itHist(it, text) { it.hist = (it.hist || []).concat([{ at: nowStamp(), text }]).slice(-40); }
+  const blankItem = (o) => Object.assign({ id: uid(), key: 'custom', hint: '', name: '', owes: 'Buyer', kind: 'triggered', trigger: '', days: '', dir: 'after', unit: 'calendar', startNext: true, roll: 'next', endTime: '23:59', ruleChecked: false, fixedDate: '', docId: '', section: '', clause: '', status: 'proposed', waiting: '', note: '', flag: '', hist: [] }, o || {});
+  const blankEvent = (o) => Object.assign({ id: uid(), name: '', date: '', time: '', needsTime: false, docId: '', note: '', hint: '', checked: true }, o || {});
+
+  // Starting outlines. "hint" says where the form puts the term (from the 05/05/2026 versions); the terms themselves stay blank.
+  const FORMS = { rf401f: 'RF401 Purchase and Sale Agreement', rf401c: 'RF401 Purchase and Sale Agreement', rf404: 'RF404 Lot/Land Purchase and Sale Agreement', blank: '' };
+  function ctNew(kind, tz) {
+    const binding = blankEvent({ name: 'Binding Agreement Date', needsTime: true, hint: kind === 'rf404' ? 'Acknowledgement of Receipt on the last page (section 13.A)' : kind === 'blank' ? '' : 'Acknowledgement of Receipt on the last page (section 17.A)' });
+    const events = [binding]; const items = [];
+    const it = (key, name, owes, hint, o) => { const x = blankItem(Object.assign({ key, name, owes, hint, trigger: 'ev:' + binding.id }, o || {})); items.push(x); return x; };
+    const closing = blankItem({ key: 'closing', name: 'Closing', owes: 'Buyer and Seller', kind: 'fixed', roll: 'none', hint: kind === 'blank' ? '' : 'Section 4.A Closing Date. The form lists the Closing Date as an exception to the weekend and holiday rule.' });
+    if (kind === 'rf401f' || kind === 'rf401c') {
+      const repair = blankEvent({ name: "Seller receives Buyer's written list of repairs", needsTime: true, hint: 'Section 8.D: receipt of the list ends the Inspection Period and starts the Resolution Period' }); events.push(repair);
+      const apprN = blankEvent({ name: 'Buyer notifies Seller of a low appraisal', needsTime: true, hint: 'Section 2.C, box 2' }); events.push(apprN);
+      it('earnest', 'Earnest money delivered to Holder', 'Buyer', 'Section 3 Earnest Money/Trust Money: days after the Binding Agreement Date');
+      if (kind === 'rf401f') {
+        it('financing', 'Loan application made and Seller notified', 'Buyer', 'Section 2.A Loan Obligations (1)');
+        it('financing2', 'Intent to Proceed given and appraisal ordered', 'Buyer', 'Section 2.A Loan Obligations (2)');
+      } else {
+        it('financing', 'Proof of available funds furnished', 'Buyer', 'Section 2.B Financing Contingency Waived. Applies only if that box is checked.');
+        it('financing2', 'Appraisal ordered, if the sale is contingent on appraisal', 'Buyer', 'Section 2.B, last paragraph. Remove or waive it if the sale is not contingent on appraisal.');
+      }
+      it('appraisal', 'Appraisal: waive the contingency or terminate after a low value', 'Buyer', 'Section 2.C Appraisal. Applies only if box 2 is checked.', { trigger: 'ev:' + apprN.id });
+      it('inspection', 'Inspection Period ends', 'Buyer', "Section 8.D Buyer's Inspection and Resolution. Check the waiver boxes in 8.D and 8.E.");
+      it('resolution', 'Resolution Period ends', 'Buyer and Seller', 'Section 8.D Resolution Period: days following receipt of the written list', { trigger: 'ev:' + repair.id });
+      it('finalinsp', 'Final inspection may begin', 'Buyer', 'Section 10 Final Inspection: on the Closing Date or within a number of days prior', { trigger: 'it:' + closing.id, dir: 'before', roll: 'none' });
+    }
+    if (kind === 'rf404') {
+      const apprN = blankEvent({ name: 'Buyer notifies Seller of a low appraisal', needsTime: true, hint: 'Section 2.A, box 2' }); events.push(apprN);
+      it('earnest', 'Earnest money delivered to Holder', 'Buyer', 'Section 3 Earnest Money/Trust Money: days after the Binding Agreement Date');
+      it('financing', 'Loan application made and Seller notified', 'Buyer', 'Section 2.C Loan Obligations (1). If Financing Contingency Waived is checked, track proof of funds instead.');
+      it('financing2', 'Intent to Proceed given and appraisal ordered', 'Buyer', 'Section 2.C Loan Obligations (2)');
+      it('appraisal', 'Appraisal: waive the contingency or terminate after a low value', 'Buyer', 'Section 2.A Appraisal. Applies only if box 2 is checked.', { trigger: 'ev:' + apprN.id });
+      it('feasibility', 'Feasibility study: notice if not satisfied', 'Buyer', 'Section 6.A. Part of the agreement only if its box is checked.');
+      it('permit', 'Building permit: notice if it cannot be obtained', 'Buyer', 'Section 6.B. Part of the agreement only if its box is checked.');
+      it('septic', 'Septic permit: notice if it cannot be obtained', 'Buyer', 'Section 6.C. Part of the agreement only if its box is checked.');
+      it('rezoning', 'Rezoning to be completed', 'Buyer', 'Section 6.D gives a fixed date and who pursues it, then 48 hours to give notice. Only if its box is checked.', { kind: 'fixed', trigger: '', roll: 'next' });
+      it('well', 'Well test: notice if results are unacceptable', 'Buyer', 'Section 6.E. Part of the agreement only if its box is checked.');
+      it('finalinsp', 'Final inspection may begin', 'Buyer', 'Section 7 Final Inspection: on the Closing Date or within a number of days prior', { trigger: 'it:' + closing.id, dir: 'before', roll: 'none' });
+    }
+    items.push(closing);
+    if (kind !== 'blank') items.push(blankItem({ key: 'possession', name: 'Possession', owes: 'Seller', trigger: 'it:' + closing.id, roll: 'none', hint: 'Section 4.A.1 Possession: at Closing, or as agreed in a Temporary Occupancy Agreement. Enter 0 days if it is at Closing.' }));
+    return { tz: tz || 'America/New_York', form: FORMS[kind] || '', formVersion: '', dotloop: '', docs: [], events, items, log: [{ at: nowStamp(), text: 'Contract Timeline started' + (FORMS[kind] ? ' from the ' + FORMS[kind].split(' ')[0] + ' outline' : '') }] };
+  }
+  // A made-up financed deal, dated around today, so the page can be explored before a live contract.
+  function ctExample(tz) {
+    const ct = ctNew('rf401f', tz); const today = D.nowIn(ct.tz).slice(0, 10); const day = (n) => addDays(today, n);
+    const psa = { id: uid(), kind: 'contract', name: 'Example PSA (fictional)', status: 'signed', signedAt: day(-12) + 'T16:40', text: '', reviewed: true };
+    const amd = { id: uid(), kind: 'amendment', name: 'Example closing date amendment (fictional, unsigned)', status: 'unsigned', signedAt: '', text: '', reviewed: true };
+    ct.docs.push(psa, amd); ct.example = true; ct.formVersion = 'Example only';
+    Object.assign(ct.events[0], { date: day(-12), time: '16:40', docId: psa.id });
+    const set = (key, o) => { const x = ct.items.find((y) => y.key === key); Object.assign(x, { docId: psa.id, section: 'Example reference', clause: 'Fictional example text. Replace with the clause from the signed agreement.', ruleChecked: true }, o); return x; };
+    const conf = (x) => { const r = D.calc(ct, x); if (r.due) { x.status = 'confirmed'; x.confirmedDue = r.due; itHist(x, 'Confirmed ' + fmtDue(r.due, ct.tz) + ' (example)'); } };
+    const e = set('earnest', { days: 3 }); conf(e); e.status = 'done';
+    conf(set('financing', { days: 3 }));
+    const f2 = set('financing2', { days: 14 }); conf(f2); f2.waiting = "Buyer's lender";
+    set('appraisal', { days: 3 });
+    conf(set('inspection', { days: 12 }));
+    set('resolution', { days: 5 });
+    const c = set('closing', { fixedDate: day(21) }); conf(c);
+    const p = set('possession', { days: 0 }); conf(p);
+    const fi = set('finalinsp', { days: 1 }); fi.ruleChecked = false;
+    c.pending = { docId: amd.id, fixedDate: day(28), days: '', waive: false, section: 'Example reference', clause: 'Fictional: the Closing Date is extended by seven days.', at: nowStamp() };
+    ct.log.push({ at: nowStamp(), text: 'Filled with a fictional example' });
+    return ct;
+  }
+  function dealChips(d) {
+    if (!d.ct || !Array.isArray(d.ct.items)) return '';
+    let od = 0, td = 0, pr = 0; d.ct.items.forEach((it) => { const b = ctState(d, it).bucket; if (b === 'overdue') od++; if (b === 'today') td++; if (it.status === 'proposed') pr++; });
+    return `<div class="m ctb">${od ? `<span class="badge red">${od} overdue</span>` : ''}${td ? `<span class="badge red">${td} due today</span>` : ''}${pr ? `<span class="badge gold">${pr} to confirm</span>` : ''}${!od && !td && !pr ? '<span class="badge">Timeline up to date</span>' : ''}</div>`;
+  }
+  function trigName(ct, it) {
+    if (it.kind === 'fixed') return 'Fixed date in the agreement';
+    if (!it.trigger) return 'Starting event not chosen';
+    const e = ct.events.find((x) => 'ev:' + x.id === it.trigger); if (e) return e.name;
+    const o = ct.items.find((x) => 'it:' + x.id === it.trigger); return o ? o.name : 'Starting event removed';
+  }
+  // Everything about one item that still needs a human look. Empty for done and waived items.
+  function ctFlags(d, it) {
+    const ct = d.ct; const f = [];
+    if (it.status === 'done' || it.status === 'waived') return f;
+    const r = D.calc(ct, it);
+    if (it.kind === 'fixed') { if (!it.fixedDate) f.push('The date is blank.'); }
+    else {
+      if (!it.trigger) f.push('No starting event is chosen.');
+      else if (it.trigger.indexOf('ev:') === 0) {
+        const e = ct.events.find((x) => 'ev:' + x.id === it.trigger);
+        if (!e) f.push('The starting event was removed.');
+        else if (e.date) {
+          if (e.needsTime && !e.time) f.push(`The time is missing for "${e.name}".`);
+          if (e.checked === false) f.push(`"${e.name}" was read automatically and has not been checked.`);
+          const ed = ctDoc(ct, e.docId);
+          if (!ed) f.push(`No document is linked to "${e.name}".`); else if (ed.status !== 'signed') f.push(`"${ed.name}", which sets "${e.name}", is not marked signed.`);
+        }
+        if (e && e.conflict) f.push(`Another document gives a different date for "${e.name}".`);
+      }
+      if (it.days === '' || it.days == null) f.push('The number of days is blank.');
+      if (!it.ruleChecked) f.push('The weekend and holiday rule has not been checked against the clause.');
+    }
+    const doc = ctDoc(ct, it.docId);
+    if (!doc) f.push('No source document.'); else if (doc.status !== 'signed') f.push(`"${doc.name}" is not marked fully signed.`);
+    if (!it.section) f.push('No page or section reference.');
+    if (!it.clause) f.push('No supporting clause text.');
+    if (r.observed) f.push('The date touches an observed federal holiday. Check whether the agreement counts it.');
+    if (it.status === 'confirmed' && it.confirmedDue && r.due !== it.confirmedDue) f.push('The calculated date no longer matches the date you confirmed.');
+    if (it.pending) { const pd = ctDoc(ct, it.pending.docId); f.push(pd && pd.status === 'signed' ? `"${pd.name}" changes this. Review the new date.` : `A change is proposed by ${pd ? '"' + pd.name + '"' : 'a document'}, which is not signed, so it is not in effect.`); }
+    if (it.key === 'closing' && r.due && d.closeDate && d.closeDate !== r.due.slice(0, 10)) f.push(`The deal card shows closing on ${fmtDate(d.closeDate)}.`);
+    if (it.flag) f.push('Open question: ' + it.flag);
+    return f;
+  }
+  function ctDealFlags(d) {
+    const ct = d.ct; const f = [];
+    const c = ct.docs.filter((x) => x.kind === 'contract');
+    if (!c.length) f.push('No Purchase and Sale Agreement is listed yet.');
+    else if (!c.some((x) => x.status === 'signed')) f.push('The Purchase and Sale Agreement is not marked fully signed.');
+    if (c.length && !ct.formVersion) f.push('The form version printed on the signed agreement is not recorded.');
+    ct.docs.forEach((x) => { if (!x.reviewed) f.push(`"${x.name}" has not been reviewed into the timeline.`); });
+    ct.events.forEach((e) => { if (e.conflict) f.push(`Conflicting date for "${e.name}": ${e.conflict}`); });
+    return f;
+  }
+  function ctState(d, it) {
+    const ct = d.ct; const r = D.calc(ct, it); const flags = ctFlags(d, it); const now = D.nowIn(ct.tz);
+    let badge = ['Proposed', 'gold'], bucket = '';
+    if (it.status === 'waived') badge = ['Waived', ''];
+    else if (it.status === 'done') badge = ['Done', 'green'];
+    else if (it.status === 'confirmed') {
+      badge = ['Confirmed', 'blue'];
+      const due = it.confirmedDue;
+      if (due) { if (due < now) { badge = ['Overdue', 'red']; bucket = 'overdue'; } else if (due.slice(0, 10) === now.slice(0, 10)) { badge = ['Due today', 'red']; bucket = 'today'; } else if (due.slice(0, 10) <= addDays(now.slice(0, 10), 7)) bucket = 'week'; }
+    }
+    return { r, flags, badge, bucket, now };
+  }
+  function attention() {
+    const out = { overdue: [], today: [], week: [], waiting: [], verify: [] };
+    S.deals.forEach((d) => {
+      if (!d.ct || !Array.isArray(d.ct.items)) return;
+      const df = ctDealFlags(d); let blank = 0;
+      d.ct.items.forEach((it) => {
+        if (it.status === 'done' || it.status === 'waived') return;
+        const s = ctState(d, it);
+        if (s.bucket) out[s.bucket].push({ d, it, due: it.confirmedDue });
+        if (it.waiting) out.waiting.push({ d, it, text: 'Waiting on ' + it.waiting, due: it.status === 'confirmed' ? it.confirmedDue : '' });
+        // A proposed item with no date yet is outline work, summarised once per deal below.
+        if (it.status === 'proposed' && !s.r.due) blank++;
+        else if (it.status === 'proposed') out.verify.push({ d, it, text: `Proposed, not confirmed${s.flags.length ? ` · ${s.flags.length} to check` : ''}` });
+        else if (s.flags.length) out.verify.push({ d, it, text: s.flags[0] });
+      });
+      if (df.length || blank) out.verify.push({ d, text: [blank ? `${blank} deadline${blank === 1 ? '' : 's'} not filled in yet` : '', df[0] || '', df.length > 1 ? `${df.length - 1} more to check` : ''].filter(Boolean).join(' · ') });
+    });
+    ['overdue', 'today', 'week'].forEach((k) => out[k].sort((a, b) => a.due.localeCompare(b.due)));
+    return out;
+  }
+  function homeAttention() {
+    const a = attention(); const any = S.deals.some((d) => d.ct);
+    const groups = [['overdue', 'Overdue', 'red'], ['today', 'Due today', 'red'], ['week', 'Next 7 days', 'blue'], ['waiting', 'Waiting on someone', 'gold'], ['verify', 'Needs verification', 'gold']];
+    const row = (x) => `<div class="row" data-godeal="${esc(x.d.id)}"><div class="grow"><div class="t">${esc(x.it ? x.it.name : 'Contract')}</div><div class="m">${esc(x.d.name)}${x.text ? ' · ' + esc(x.text) : ''}${x.it && x.it.owes && !x.text ? ' · ' + esc(x.it.owes) + ' owes it' : ''}</div></div>${x.due ? `<div class="when-due">${esc(fmtDue(x.due, x.d.ct.tz))}</div>` : ''}</div>`;
+    return `<div class="card attn"><div class="card-h"><h2>Deals needing attention</h2><span class="sub">Reminders use only dates you confirmed</span><div class="spacer"></div><a class="btn sm" href="#deals">Deals</a></div>
+      ${!any ? '<div class="empty">No contract timelines yet. Open a deal and start one to track its deadlines here.</div>' : `<div class="attn-grid">${groups.map(([k, label, cls]) => `<div class="attn-col"><div class="attn-h"><span class="badge ${cls}">${a[k].length}</span> ${label}</div>
+        ${a[k].length ? a[k].slice(0, 5).map(row).join('') + (a[k].length > 5 ? `<div class="row sub">and ${a[k].length - 5} more</div>` : '') : '<div class="attn-none">None</div>'}</div>`).join('')}</div>`}</div>`;
+  }
+
+  // ----- deal page -----
+  function renderDeal(id) {
+    const d = S.deals.find((x) => x.id === id);
+    if (!d) { view().innerHTML = `<div class="card empty">This deal isn't in your CRM. <a href="#deals">Back to Deals</a></div>`; return; }
+    const p = person(d.personId); const ct = d.ct && Array.isArray(d.ct.items) ? d.ct : null;
+    const head = `<div class="crumbs"><a href="#deals">${ic('left')} Deals</a></div>
+      <div class="card deal-head"><div class="grow"><h1>${esc(d.name)}</h1>
+        <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}</div></div>
+        <button class="btn" data-editdeal>${ic('edit')} Edit deal</button></div>`;
+    if (!ct) {
+      view().innerHTML = head + `<div class="card welcome ct-start"><h2>Contract Timeline</h2>
+        <p>Track what is due on this deal, who owes it, and the clause behind each date. Dotloop stays your source of truth for signed documents.</p>
+        <div class="f tz-pick"><label for="ctTz">Property time zone</label><select id="ctTz">${opts(TZS, 'America/New_York')}</select></div>
+        <div class="welcome-opts">
+          <button class="opt" data-ctnew="rf401f">${ic('dollar')}<b>RF401 home, financed</b><span>Earnest money, loan steps, appraisal, inspection, resolution, final inspection, closing and possession.</span></button>
+          <button class="opt" data-ctnew="rf401c">${ic('key')}<b>RF401 home, cash</b><span>The same list with proof of funds in place of the loan steps. Mark anything the agreement waives.</span></button>
+          <button class="opt" data-ctnew="rf404">${ic('home')}<b>RF404 lot or land</b><span>Adds feasibility study, building permit, septic permit, rezoning and well test. Remove the ones whose box is not checked.</span></button>
+          <button class="opt" data-ctnew="blank">${ic('plus')}<b>Blank</b><span>Only the Binding Agreement Date and Closing. Add your own items.</span></button>
+        </div><p class="sub">These lists are an outline of where each form puts its terms, not the terms themselves. Every number of days and every date starts blank and comes from the signed agreement.</p>
+        <p class="sub"><button class="btn sm" data-ctnew="example">Fill with a fictional example</button> to see how a worked timeline looks. Remove it later in Setup.</p></div>`;
+      $$('[data-ctnew]', view()).forEach((b) => b.onclick = () => { d.ct = b.dataset.ctnew === 'example' ? ctExample($('#ctTz').value) : ctNew(b.dataset.ctnew, $('#ctTz').value); save(); render(); });
+      $('[data-editdeal]', view()).onclick = () => editDeal(d);
+      return;
+    }
+    const tz = ct.tz; const dealFlags = ctDealFlags(d);
+    const states = ct.items.map((it) => ({ it, s: ctState(d, it) }));
+    const n = (fn) => states.filter(fn).length;
+    const docRow = (x) => `<div class="row" data-doc="${esc(x.id)}"><span class="ev-ico sm note">${ic('note')}</span><div class="grow"><div class="t">${esc(x.name)} <span class="badge ${x.status === 'signed' ? 'green' : x.status === 'unsigned' ? 'red' : ''}">${x.status === 'signed' ? 'Signed' : x.status === 'unsigned' ? 'Not fully signed' : 'Signature not checked'}</span>${x.reviewed ? '' : ' <span class="badge gold">To review</span>'}</div>
+      <div class="m">${esc(docKind(x.kind))}${x.signedAt ? ' · signed ' + esc(fmtDue(x.signedAt, tz)) : ''}${x.read ? ' · ' + esc(x.read) : ''}</div></div></div>`;
+    const evRow = (e) => { const ed = ctDoc(ct, e.docId); return `<div class="row" data-cev="${esc(e.id)}"><div class="grow"><div class="t">${esc(e.name)}${e.date && e.checked === false ? ' <span class="badge gold">Proposed</span>' : ''}${e.date && e.needsTime && !e.time ? ' <span class="badge red">Time missing</span>' : ''}${e.conflict ? ' <span class="badge red">Conflict</span>' : ''}</div>
+      <div class="m">${e.date ? esc(D.long(e.date)) + (e.time ? ', ' + esc(fmtTime(e.date + 'T' + e.time)) + ' ' + tzShort(tz) : '') : 'Has not happened yet, or no date entered'}${ed ? ' · ' + esc(ed.name) : ''}${e.conflict ? ' · ' + esc(e.conflict) : ''}</div>${e.hint && !e.date ? `<div class="m look">Where to look: ${esc(e.hint)}</div>` : ''}</div>
+      ${e.date && e.checked === false ? `<button class="btn sm" data-evok="${esc(e.id)}">Mark checked</button>` : ''}</div>`; };
+    const side = (aLabel, aDue, bLabel, bDue, note) => `<div class="sbs"><div><span>${esc(aLabel)}</span><b>${esc(aDue || 'No date')}</b></div><div class="arrow">${ic('right')}</div><div class="new"><span>${esc(bLabel)}</span><b>${esc(bDue || 'No date')}</b></div>${note ? `<p>${esc(note)}</p>` : ''}</div>`;
+    const itemCard = ({ it, s }) => {
+      const doc = ctDoc(ct, it.docId); const live = it.status !== 'done' && it.status !== 'waived';
+      const drift = it.status === 'confirmed' && it.confirmedDue && s.r.due !== it.confirmedDue;
+      let pend = '';
+      if (it.pending) {
+        const pd = ctDoc(ct, it.pending.docId); const signed = pd && pd.status === 'signed';
+        const pr = it.pending.waive ? null : D.calc(ct, pendingApplied(it));
+        pend = side(it.status === 'confirmed' ? 'Date you confirmed' : 'Current', fmtDue(it.confirmedDue || s.r.due, tz), `Proposed by ${pd ? pd.name : 'a document'}`, it.pending.waive ? 'Waived' : fmtDue(pr.due, tz), signed ? 'This document is marked signed. Check the new date, then confirm it.' : 'Not in effect. This document is not marked fully signed, so the current date stands.')
+          + `<div class="btn-row tight"><button class="btn sm primary" data-pendok="${esc(it.id)}" ${signed ? '' : 'disabled'}>Confirm the change</button><button class="btn sm" data-pendno="${esc(it.id)}">Discard</button></div>`;
+      }
+      return `<div class="dl-item ${it.status}" id="dl-${esc(it.id)}">
+        <div class="dl-top"><div class="grow"><div class="dl-name">${esc(it.name)} <span class="badge ${s.badge[1]}">${s.badge[0]}</span>${live && s.flags.length ? ` <span class="badge gold">${s.flags.length} to check</span>` : ''}</div>
+          <div class="dl-due">${it.status === 'waived' ? 'Waived' + (it.waivedNote ? ': ' + esc(it.waivedNote) : '') : s.r.due ? esc(fmtDue(it.status === 'confirmed' && it.confirmedDue ? it.confirmedDue : s.r.due, tz)) : s.r.state === 'nostart' ? 'Clock not started' : 'Not enough information yet'}</div>
+          <div class="m">${esc(it.owes || 'No one set')} owes it · ${it.kind === 'fixed' ? 'Fixed date' : 'Counted from: ' + esc(trigName(ct, it))}${it.waiting ? ' · <b>Waiting on ' + esc(it.waiting) + '</b>' : ''}</div></div>
+          <div class="dl-acts">${live && s.r.due && (it.status !== 'confirmed' || drift) && !it.pending ? `<button class="btn sm primary" data-conf="${esc(it.id)}">${drift ? 'Confirm new date' : 'Confirm date'}</button>` : ''}
+            ${live ? `<button class="btn sm" data-done="${esc(it.id)}">Done</button><button class="btn sm" data-waive="${esc(it.id)}">Waive</button><button class="btn sm" data-chg="${esc(it.id)}">Change</button>` : `<button class="btn sm" data-reopen="${esc(it.id)}">Reopen</button>`}
+            <button class="btn sm" data-edit-it="${esc(it.id)}">${ic('edit')} Edit</button></div></div>
+        ${drift && !it.pending ? side('Date you confirmed', fmtDue(it.confirmedDue, tz), 'Now calculates to', fmtDue(s.r.due, tz), 'Reminders keep using the date you confirmed until you confirm the new one.') : ''}${pend}
+        ${live && s.flags.length ? `<ul class="flags">${s.flags.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        <details ${live && it.status === 'proposed' ? 'open' : ''}><summary>How this date is worked out, and where it comes from</summary>
+          <ol class="steps">${s.r.steps.map((x) => `<li>${esc(x)}</li>`).join('')}${s.r.due ? `<li>Due by ${esc(fmtTime(s.r.due))} ${tzShort(tz)} that day.</li>` : ''}</ol>
+          <div class="src"><b>Source:</b> ${doc ? esc(doc.name) : 'No document linked'}${it.section ? ' · ' + esc(it.section) : ''}${it.amendedBy ? ' · changed by ' + esc(it.amendedBy) : ''}</div>
+          ${it.clause ? `<blockquote>${esc(it.clause)}</blockquote>` : '<div class="src sub">No clause text entered.</div>'}
+          ${it.hint ? `<div class="src look"><b>Where to look:</b> ${esc(it.hint)}</div>` : ''}
+          ${it.note ? `<div class="src"><b>Note:</b> ${esc(it.note)}</div>` : ''}
+          ${(it.hist || []).length ? `<div class="src"><b>History</b><ul class="hist">${it.hist.slice().reverse().map((h) => `<li>${esc(fmtDateTime(h.at))}: ${esc(h.text)}</li>`).join('')}</ul></div>` : ''}
+        </details></div>`;
+    };
+    view().innerHTML = head + `
+      ${ct.example ? '<div class="banner-note">This timeline is a fictional example. Nothing in it comes from a real contract. Remove it in Setup when you are done looking.</div>' : ''}
+      <div class="card"><div class="card-h"><h2>Contract Timeline</h2><span class="sub">${esc(ct.form || 'No form named')}${ct.formVersion ? ', version ' + esc(ct.formVersion) : ''} · ${esc((TZS.find((x) => x.value === tz) || TZS[0]).label)}</span><div class="spacer"></div><button class="btn sm" data-ctsetup>${ic('sliders')} Setup</button></div>
+        <div class="card-b ct-sum"><span class="badge red">${n((x) => x.s.bucket === 'overdue')} overdue</span><span class="badge red">${n((x) => x.s.bucket === 'today')} due today</span><span class="badge blue">${n((x) => x.s.bucket === 'week')} in the next 7 days</span><span class="badge gold">${n((x) => x.it.status === 'proposed')} proposed</span><span class="badge">${n((x) => x.it.status === 'waived')} waived</span>
+          <div class="dotloop">${ct.dotloop ? `<a href="${esc(ct.dotloop)}" target="_blank" rel="noopener noreferrer">${ic('copy')} Open the Dotloop loop</a><span class="sub">${esc(ct.dotloop)}</span>` : '<span class="sub">No Dotloop link saved. Add it in Setup.</span>'}</div>
+          ${dealFlags.length ? `<ul class="flags">${dealFlags.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div></div>
+      <div class="grid g-2">
+        <div class="card"><div class="card-h"><h2>Documents</h2><div class="spacer"></div>${has.ai ? `<button class="btn sm primary" data-readpdf>${ic('up')} Read a PDF</button>` : ''}<button class="btn sm" data-adddoc>${ic('plus')} Add by hand</button></div>
+          ${ct.docs.length ? ct.docs.map(docRow).join('') : '<div class="empty">No documents yet. Add the signed agreement first.</div>'}
+          <div class="card-b sub foot">${has.ai ? 'Read a PDF opens the file in this browser and asks Claude to propose dates with the clause behind each one. The file is not stored here, and every result starts as Proposed.' : 'Automatic reading works when this CRM is opened in Claude. Here, enter the terms by hand and paste the clauses.'} This CRM does not connect to Dotloop.</div></div>
+        <div class="card"><div class="card-h"><h2>Events that start a clock</h2><div class="spacer"></div><button class="btn sm" data-addev>${ic('plus')} Add event</button></div>
+          ${ct.events.map(evRow).join('') || '<div class="empty">No events.</div>'}</div>
+      </div>
+      <div class="card"><div class="card-h"><h2>Deadlines</h2><span class="sub">${ct.items.length} items</span><div class="spacer"></div><button class="btn sm" data-addit>${ic('plus')} Add deadline</button></div>
+        ${states.map(itemCard).join('') || '<div class="empty">No deadlines yet.</div>'}</div>
+      <p class="sub hint-line">Nothing on this page sends a notice, contacts a client or changes Dotloop. This is a tracking aid, not legal advice: confirm every date against the signed documents.</p>
+      ${(ct.log || []).length ? `<details class="card ct-log"><summary>Timeline history (${ct.log.length})</summary><ul class="hist">${ct.log.slice().reverse().map((h) => `<li>${esc(fmtDateTime(h.at))}: ${esc(h.text)}</li>`).join('')}</ul></details>` : ''}`;
+    const v = view(); const item = (i) => ct.items.find((x) => x.id === i);
+    const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(b); });
+    on('[data-editdeal]', () => editDeal(d)); on('[data-ctsetup]', () => editCtSetup(d));
+    on('[data-adddoc]', () => editCtDoc(d)); on('[data-readpdf]', () => readPdfFlow(d));
+    on('[data-addev]', () => editCtEvent(d)); on('[data-addit]', () => editCtItem(d));
+    on('[data-doc]', (b) => editCtDoc(d, ctDoc(ct, b.dataset.doc))); on('[data-cev]', (b) => editCtEvent(d, ct.events.find((x) => x.id === b.dataset.cev)));
+    on('[data-evok]', (b) => { const e = ct.events.find((x) => x.id === b.dataset.evok); e.checked = true; ctLog(d, `Checked "${e.name}"`); save(); render(); });
+    on('[data-edit-it]', (b) => editCtItem(d, item(b.dataset.editIt)));
+    on('[data-conf]', (b) => confirmItem(d, item(b.dataset.conf)));
+    on('[data-done]', (b) => { const it = item(b.dataset.done); it.status = 'done'; it.doneAt = nowStamp(); itHist(it, 'Marked done'); save(); render(); toast(`Done: <b>${esc(it.name)}</b>`); });
+    on('[data-waive]', (b) => { const it = item(b.dataset.waive); ask(`What waives "${it.name}"? Name the document and section so it can be checked later.`, { input: true, placeholder: 'For example: Special Stipulations, line 3', ok: 'Mark waived' }).then((why) => { if (!why) return; it.status = 'waived'; it.waivedNote = why; itHist(it, 'Marked waived: ' + why); save(); render(); }); });
+    on('[data-reopen]', (b) => { const it = item(b.dataset.reopen); it.status = 'proposed'; delete it.confirmedDue; itHist(it, 'Reopened as Proposed'); save(); render(); });
+    on('[data-chg]', (b) => proposeChange(d, item(b.dataset.chg)));
+    on('[data-pendok]', (b) => applyPending(d, item(b.dataset.pendok)));
+    on('[data-pendno]', (b) => { const it = item(b.dataset.pendno); itHist(it, 'Discarded a proposed change'); delete it.pending; save(); render(); });
+  }
+  const pendingApplied = (it) => { const c = Object.assign({}, it); const p = it.pending || {}; if (p.fixedDate) { c.kind = 'fixed'; c.fixedDate = p.fixedDate; if (it.kind !== 'fixed') c.roll = 'none'; } else if (p.days !== '' && p.days != null) c.days = p.days; return c; };
+  function confirmItem(d, it) {
+    const r = D.calc(d.ct, it); if (!r.due) return;
+    const open = ctFlags(d, it).filter((x) => x.indexOf('no longer matches') < 0);
+    const go2 = () => {
+      const was = it.confirmedDue; it.status = 'confirmed'; it.confirmedDue = r.due; it.confirmedAt = nowStamp();
+      itHist(it, was && was !== r.due ? `Confirmed new date: ${fmtDue(was, d.ct.tz)} to ${fmtDue(r.due, d.ct.tz)}` : `Confirmed ${fmtDue(r.due, d.ct.tz)}`);
+      if (it.key === 'closing') d.closeDate = r.due.slice(0, 10);
+      save(); render(); toast(`Confirmed <b>${esc(it.name)}</b>`);
+    };
+    if (!open.length) return go2();
+    ask(`"${it.name}" still has ${open.length} thing${open.length === 1 ? '' : 's'} to check:\n\n• ${open.join('\n• ')}\n\nConfirm ${fmtDue(r.due, d.ct.tz)} anyway?`, { ok: 'Confirm anyway' }).then((ok) => { if (ok) go2(); });
+  }
+  function applyPending(d, it) {
+    const ct = d.ct; const p = it.pending; const pd = ctDoc(ct, p.docId); if (!pd || pd.status !== 'signed') return;
+    const old = fmtDue(it.confirmedDue || D.calc(ct, it).due, ct.tz) || 'no date';
+    if (p.waive) { it.status = 'waived'; it.waivedNote = pd.name + (p.section ? ', ' + p.section : ''); itHist(it, `Waived by ${pd.name} (was ${old})`); }
+    else {
+      const c = pendingApplied(it); it.kind = c.kind; it.fixedDate = c.fixedDate; it.days = c.days; it.roll = c.roll;
+      const r = D.calc(ct, it); it.status = 'confirmed'; it.confirmedDue = r.due; it.confirmedAt = nowStamp();
+      itHist(it, `Changed by ${pd.name}: ${old} to ${fmtDue(r.due, ct.tz) || 'no date'}`);
+      if (it.key === 'closing' && r.due) d.closeDate = r.due.slice(0, 10);
+    }
+    it.amendedBy = pd.name; if (p.clause) it.clause = (it.clause ? it.clause + '\n\n' : '') + `[${pd.name}${p.section ? ', ' + p.section : ''}] ${p.clause}`;
+    delete it.pending; ctLog(d, `${pd.name} changed "${it.name}"`);
+    const dep = ct.items.filter((x) => x.trigger === 'it:' + it.id && x.status === 'confirmed' && D.calc(ct, x).due !== x.confirmedDue);
+    save(); render();
+    toast(dep.length ? `Changed. ${dep.length} deadline${dep.length === 1 ? '' : 's'} counted from it ${dep.length === 1 ? 'is' : 'are'} flagged for review.` : 'Change confirmed. Other deadlines were not moved.');
+  }
+  function proposeChange(d, it) {
+    const ct = d.ct; const docs = ct.docs.filter((x) => x.kind !== 'contract');
+    if (!docs.length) { notice('Add the amendment, counteroffer or notice under Documents first. A change needs a document behind it.'); return; }
+    const p = it.pending || {};
+    modal({
+      title: 'Change: ' + it.name, submit: 'Save as proposed change',
+      body: `<p class="sub lead">The current date stays in force until the document is marked signed and you confirm the change.</p><div class="form-grid">
+        <div class="f full"><label>Document that makes the change</label><select name="docId">${opts(docs.map((x) => ({ value: x.id, label: `${x.name} (${x.status === 'signed' ? 'signed' : 'not signed'})` })), p.docId)}</select></div>
+        <div class="f"><label>New fixed date</label><input type="date" name="fixedDate" value="${esc(p.fixedDate || '')}"></div>
+        <div class="f"><label>Or new number of days</label><input type="number" min="0" name="days" value="${esc(p.days == null ? '' : p.days)}" ${it.kind === 'fixed' ? 'disabled' : ''}></div>
+        <label class="checkline full"><input type="checkbox" name="waive" ${p.waive ? 'checked' : ''}> This document waives or removes the item</label>
+        <div class="f full"><label>Page or section</label><input name="section" value="${esc(p.section || '')}" autocomplete="off"></div>
+        <div class="f full"><label>Clause text</label><textarea name="clause" class="short">${esc(p.clause || '')}</textarea></div></div>`,
+      onSubmit(f) {
+        if (!f.waive && !f.fixedDate && (f.days === undefined || f.days === '')) { toast('Enter a new date, a new number of days, or tick waived'); return false; }
+        it.pending = { docId: f.docId, fixedDate: f.fixedDate || '', days: f.fixedDate ? '' : (f.days === undefined ? '' : f.days), waive: !!f.waive, section: f.section.trim(), clause: f.clause.trim(), at: nowStamp() };
+        itHist(it, `Change proposed by ${ctDoc(ct, f.docId).name}`); save(); render();
+      },
+    });
+  }
+  function editCtSetup(d) {
+    const ct = d.ct;
+    modal({
+      title: 'Contract Timeline setup',
+      body: `<div class="form-grid">
+        <div class="f full"><label>Form</label><input name="form" value="${esc(ct.form)}" placeholder="RF401 Purchase and Sale Agreement" autocomplete="off"></div>
+        <div class="f"><label>Form version on the signed copy</label><input name="formVersion" value="${esc(ct.formVersion)}" placeholder="As printed in the footer" autocomplete="off"><div class="hint">Copy it from the signed pages. Forms change between versions.</div></div>
+        <div class="f"><label>Property time zone</label><select name="tz">${opts(TZS, ct.tz)}</select></div>
+        <div class="f full"><label>Dotloop link</label><input name="dotloop" value="${esc(ct.dotloop)}" placeholder="https://www.dotloop.com/..." inputmode="url" autocomplete="off"><div class="hint">A shortcut only. This CRM cannot read or change anything in Dotloop.</div></div></div>`,
+      danger: { label: 'Remove timeline', onClick: () => { ask('Remove this Contract Timeline and its history from the deal? The deal itself stays.', { ok: 'Remove', danger: true }).then((ok) => { if (ok) { delete d.ct; save(); render(); } }); } },
+      onSubmit(f) {
+        const url = f.dotloop.trim(); if (url && !/^https:\/\//i.test(url)) { toast('The Dotloop link must start with https://'); return false; }
+        if (f.tz !== ct.tz) ctLog(d, `Time zone changed to ${tzShort(f.tz)}`);
+        Object.assign(ct, { form: f.form.trim(), formVersion: f.formVersion.trim(), tz: f.tz, dotloop: url }); save(); render();
+      },
+    });
+  }
+  function editCtDoc(d, doc) {
+    const ct = d.ct; const isNew = !doc; doc = doc || { id: uid(), kind: ct.docs.length ? 'amendment' : 'contract', name: '', status: 'unknown', signedAt: '', text: '', reviewed: false };
+    modal({
+      title: isNew ? 'Add a document' : 'Document', wide: true,
+      body: `<div class="form-grid">
+        <div class="f"><label>Type</label><select name="kind">${opts(DOC_KINDS, doc.kind)}</select></div>
+        <div class="f"><label>Name</label><input name="name" value="${esc(doc.name)}" placeholder="As it is named in Dotloop" autocomplete="off"></div>
+        <div class="f"><label>Signatures</label><select name="status">${opts(DOC_STATUS, doc.status)}</select><div class="hint">An amendment or counteroffer has no effect here until this says signed.</div></div>
+        <div class="f"><label>Date and time fully signed or delivered</label><input type="datetime-local" name="signedAt" value="${esc(doc.signedAt)}"></div>
+        <div class="f full"><label>Relevant clauses (paste from the document)</label><textarea name="text" class="tall" placeholder="Paste the lines that set dates, periods, contingencies or waivers.">${esc(doc.text)}</textarea></div>
+        ${doc.evidence ? `<div class="hint full">What the automatic read saw about signatures: ${esc(doc.evidence)}</div>` : ''}
+        <label class="checkline full"><input type="checkbox" name="reviewed" ${doc.reviewed ? 'checked' : ''}> I have entered everything from this document into the timeline</label></div>
+        ${has.ai ? '<div class="btn-row"><button type="button" class="btn" id="docDetect">' + ic('search') + ' Find dates in the pasted text</button></div>' : ''}`,
+      danger: isNew ? null : { label: 'Remove document', onClick: () => { ct.docs = ct.docs.filter((x) => x.id !== doc.id); ctLog(d, `Removed document "${doc.name}"`); save(); render(); } },
+      onOpen(form) {
+        const b = $('#docDetect', form); if (!b) return;
+        b.onclick = () => { const f = Object.fromEntries(new FormData(form).entries()); if (!f.text.trim()) { toast('Paste the clauses first'); return; } if (!commit(f)) return; $('[data-close]', form).click(); detect(d, doc, [{ n: 1, text: f.text.trim(), image: null }], 0, []); };
+      },
+      onSubmit(f) { return commit(f); },
+    });
+    function commit(f) {
+      if (!f.name.trim()) { toast('Give the document a name'); return false; }
+      const was = doc.status;
+      Object.assign(doc, { kind: f.kind, name: f.name.trim(), status: f.status, signedAt: f.signedAt, text: f.text.slice(0, 20000), reviewed: !!f.reviewed });
+      if (isNew && !ct.docs.includes(doc)) { ct.docs.push(doc); ctLog(d, `Added ${docKind(doc.kind)} "${doc.name}"`); }
+      else if (was !== doc.status) ctLog(d, `"${doc.name}" marked ${doc.status === 'signed' ? 'signed' : doc.status === 'unsigned' ? 'not fully signed' : 'not checked'}`);
+      save(); render(); return true;
+    }
+  }
+  function editCtEvent(d, e) {
+    const ct = d.ct; const isNew = !e; e = e || blankEvent({ needsTime: true });
+    const used = ct.items.filter((x) => x.trigger === 'ev:' + e.id).length;
+    modal({
+      title: isNew ? 'Add an event' : 'Event',
+      body: `<div class="form-grid">
+        <div class="f full"><label>Event</label><input name="name" value="${esc(e.name)}" placeholder="For example: Seller receives the repair list" autocomplete="off"></div>
+        <div class="f"><label>Date it happened</label><input type="date" name="date" value="${esc(e.date)}"></div>
+        <div class="f"><label>Time (${tzShort(ct.tz)})</label><input type="time" name="time" value="${esc(e.time)}"></div>
+        <label class="checkline full"><input type="checkbox" name="needsTime" ${e.needsTime ? 'checked' : ''}> This is a notice or delivery, so flag it if the time is missing</label>
+        <div class="f full"><label>Document that shows it</label><select name="docId">${opts(ct.docs.map((x) => ({ value: x.id, label: x.name })), e.docId, 'None yet')}</select></div>
+        ${e.conflict ? `<label class="checkline full"><input type="checkbox" name="clearConflict"> I resolved the conflict: ${esc(e.conflict)}</label>` : ''}
+        <div class="f full"><label>Note</label><input name="note" value="${esc(e.note)}" autocomplete="off"></div></div>`,
+      danger: isNew ? null : { label: 'Remove event', onClick: () => { if (used) { notice(`${used} deadline${used === 1 ? ' is' : 's are'} counted from this event. Point ${used === 1 ? 'it' : 'them'} at another event first.`); return false; } ct.events = ct.events.filter((x) => x.id !== e.id); save(); render(); } },
+      onSubmit(f) {
+        if (!f.name.trim()) { toast('Name the event'); return false; }
+        const was = e.date + ' ' + e.time;
+        Object.assign(e, { name: f.name.trim(), date: f.date, time: f.time, needsTime: !!f.needsTime, docId: f.docId, note: f.note.trim(), checked: true });
+        if (f.clearConflict) delete e.conflict;
+        if (isNew) ct.events.push(e);
+        if (was !== e.date + ' ' + e.time) ctLog(d, `"${e.name}" set to ${e.date ? D.long(e.date) : 'no date'}${e.time ? ' ' + e.time : ''}`);
+        save(); render();
+      },
+    });
+  }
+  function editCtItem(d, it) {
+    const ct = d.ct; const isNew = !it; it = it || blankItem();
+    const trig = ct.events.map((x) => ({ value: 'ev:' + x.id, label: 'Event: ' + x.name })).concat(ct.items.filter((x) => x.id !== it.id).map((x) => ({ value: 'it:' + x.id, label: 'Deadline: ' + x.name })));
+    modal({
+      title: isNew ? 'Add a deadline' : it.name, wide: true,
+      body: `<div class="form-grid">
+        <div class="f"><label>What is due</label><input name="name" value="${esc(it.name)}" list="ctCustom" placeholder="Septic, survey, access..." autocomplete="off"><datalist id="ctCustom">${CUSTOM.map((x) => `<option value="${esc(x)}">`).join('')}</datalist></div>
+        <div class="f"><label>Who owes it</label><select name="owes">${opts(OWES.includes(it.owes) ? OWES : OWES.concat([it.owes]), it.owes)}</select></div>
+        <div class="f full"><label>How the date is set</label><select name="kind">${opts([{ value: 'triggered', label: 'Counted from an event (binding, notice, delivery, another deadline)' }, { value: 'fixed', label: 'A fixed date written in the agreement' }], it.kind)}</select></div>
+        <div class="f k-fixed"><label>Date</label><input type="date" name="fixedDate" value="${esc(it.fixedDate)}"></div>
+        <div class="f full k-trig"><label>What starts the clock</label><select name="trigger">${opts(trig, it.trigger, 'Choose')}</select></div>
+        <div class="f k-trig"><label>Number of days</label><input type="number" min="0" name="days" value="${esc(it.days)}" placeholder="From the agreement"></div>
+        <div class="f k-trig"><label>Counted</label><select name="dir">${opts([{ value: 'after', label: 'After the start' }, { value: 'before', label: 'Before it' }], it.dir)}</select></div>
+        <div class="f k-trig"><label>Kind of days</label><select name="unit">${opts([{ value: 'calendar', label: 'Calendar days' }, { value: 'business', label: 'Business days' }], it.unit)}</select></div>
+        <div class="f k-trig"><label>Day 1 is</label><select name="startNext">${opts([{ value: '1', label: 'The day after the start' }, { value: '0', label: 'The starting date itself' }], it.startNext === false ? '0' : '1')}</select></div>
+        <div class="f"><label>Due by (${tzShort(ct.tz)})</label><input type="time" name="endTime" value="${esc(it.endTime || '23:59')}"></div>
+        <div class="f full"><label>If it lands on a weekend or holiday</label><select name="roll">${opts(ROLLS, it.roll || 'none')}</select><div class="hint">Set this from the clause that defines days in the signed form. Check whether this item is one of its exceptions.</div></div>
+        <label class="checkline full"><input type="checkbox" name="ruleChecked" ${it.ruleChecked ? 'checked' : ''}> I checked the counting and weekend rule for this item against the signed clause</label>
+        <div class="f"><label>Source document</label><select name="docId">${opts(ct.docs.map((x) => ({ value: x.id, label: x.name })), it.docId, 'None yet')}</select></div>
+        <div class="f"><label>Page or section</label><input name="section" value="${esc(it.section)}" placeholder="For example: p. 3, section 8.D" autocomplete="off"></div>
+        <div class="f full"><label>Clause that supports the date</label><textarea name="clause" class="short" placeholder="Paste the sentence from the agreement.">${esc(it.clause)}</textarea></div>
+        <div class="f"><label>Waiting on</label><input name="waiting" value="${esc(it.waiting)}" placeholder="Lender, seller, surveyor..." autocomplete="off"></div>
+        <div class="f"><label>Open question (leave blank once settled)</label><input name="flag" value="${esc(it.flag)}" autocomplete="off"></div>
+        <div class="f full"><label>Note</label><input name="note" value="${esc(it.note)}" autocomplete="off"></div></div>`,
+      danger: isNew ? null : { label: 'Remove deadline', onClick: () => { ct.items = ct.items.filter((x) => x.id !== it.id); ctLog(d, `Removed "${it.name}"`); save(); render(); } },
+      onOpen(form) { const sync = () => { const fx = form.elements.kind.value === 'fixed'; $$('.k-fixed', form).forEach((x) => x.classList.toggle('hidden', !fx)); $$('.k-trig', form).forEach((x) => x.classList.toggle('hidden', fx)); }; form.elements.kind.onchange = sync; sync(); },
+      onSubmit(f) {
+        if (!f.name.trim()) { toast('Say what is due'); return false; }
+        const before = D.calc(ct, it).due;
+        Object.assign(it, { name: f.name.trim(), owes: f.owes, kind: f.kind, fixedDate: f.fixedDate, trigger: f.trigger, days: f.days === '' ? '' : Number(f.days), dir: f.dir, unit: f.unit, startNext: f.startNext !== '0', endTime: f.endTime || '23:59', roll: f.roll, ruleChecked: !!f.ruleChecked, docId: f.docId, section: f.section.trim(), clause: f.clause.trim(), waiting: f.waiting.trim(), flag: f.flag.trim(), note: f.note.trim() });
+        if (isNew) { ct.items.push(it); itHist(it, 'Added by hand as Proposed'); ctLog(d, `Added "${it.name}"`); }
+        else { const after = D.calc(ct, it).due; if (before !== after) itHist(it, `Edited: ${fmtDue(before, ct.tz) || 'no date'} to ${fmtDue(after, ct.tz) || 'no date'}`); }
+        save(); render();
+      },
+    });
+  }
+
+  // ----- automatic reading (Claude proposes, you confirm) -----
+  function loadPdfJs() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    return new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'vendor/pdf.min.js'; s.onload = () => { try { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js'; res(window.pdfjsLib); } catch (e) { rej(e); } }; s.onerror = () => rej(new Error('load')); document.head.appendChild(s); });
+  }
+  // Many e-sign forms embed fonts whose text layer comes out scrambled. Keep page text only when it reads as English.
+  const readable = (t) => { if (!t || t.length < 150) return false; const w = (t.match(/\b(the|and|of|to|shall|buyer|seller|days?|agreement|closing)\b/gi) || []).length; return w / (t.length / 1000) >= 12; };
+  async function pdfToPages(file, maxImages, onStep) {
+    const lib = await loadPdfJs(); const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages = []; const count = Math.min(pdf.numPages, 40); let scrambled = 0;
+    for (let i = 1; i <= count; i++) {
+      onStep(`Opening page ${i} of ${count}`);
+      const page = await pdf.getPage(i); const tc = await page.getTextContent();
+      let text = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+/g, ' ').trim();
+      if (!readable(text)) { if (text.length >= 150) scrambled++; text = ''; }
+      let image = null;
+      if (i <= maxImages) {
+        const base = page.getViewport({ scale: 1 }); const vp = page.getViewport({ scale: Math.min(2, 1500 / Math.max(base.width, base.height)) });
+        const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvasContext: g, viewport: vp }).promise;
+        image = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85)); c.width = c.height = 0;
+      }
+      pages.push({ n: i, text, image });
+    }
+    return { pages, total: pdf.numPages, scrambled };
+  }
+  function busy(title) {
+    const el = document.createElement('div'); el.className = 'modal-bg top';
+    el.innerHTML = `<div class="modal small"><div class="modal-b busy"><div class="spinner"></div><b>${esc(title)}</b><p class="sub" id="busyMsg">Starting</p></div><div class="modal-f"><button type="button" class="btn" id="busyStop">Stop</button></div></div>`;
+    document.body.appendChild(el); const ctl = new AbortController(); $('#busyStop', el).onclick = () => ctl.abort();
+    return { step: (t) => { const m = $('#busyMsg', el); if (m) m.textContent = t; }, close: () => { el.remove(); afterDialog(); }, signal: ctl.signal };
+  }
+  const MAX_BATCHES = 6;
+  function readPdfFlow(d) {
+    pickFile('.pdf,application/pdf', async (file) => {
+      const b = busy('Opening ' + file.name);
+      try {
+        const sample = CRM.ai(); const lim = await Promise.resolve(sample.limits ? sample.limits() : null).catch(() => null);
+        const li = lim && lim.images; const per = li ? Math.max(1, Math.min(Number(li.maxCount || li.max || li.count) || 4, 8)) : 0;
+        const r = await pdfToPages(file, per * MAX_BATCHES, b.step);
+        const withText = r.pages.filter((p) => p.text).length; const withImg = r.pages.filter((p) => p.image).length;
+        b.close(); if (b.signal.aborted) return;
+        if (!withText && !withImg) { notice('The words in this PDF cannot be read as text here, and page images cannot be sent from this view. Add the document by hand and paste the clauses.'); return; }
+        const use = withImg ? r.pages.filter((p) => p.image) : r.pages.filter((p) => p.text);
+        const warn = [];
+        if (use.length < r.total) warn.push(`Only ${use.length} of ${r.total} pages were read. Check the rest by hand.`);
+        if (withImg && !withText) warn.push('This PDF has no usable text layer, so it was read from page pictures. Small print, initials and checkboxes are the likeliest things to be misread.');
+        const doc = { id: uid(), kind: d.ct.docs.length ? 'amendment' : 'contract', name: file.name.replace(/\.pdf$/i, ''), status: 'unknown', signedAt: '', text: '', reviewed: false, read: `read automatically, ${use.length} of ${r.total} pages${withImg ? ', from page pictures' : ', text only'}` };
+        detect(d, doc, use, per, warn);
+      } catch (e) { b.close(); if (!b.signal.aborted) notice('That PDF could not be opened here. Add the document by hand and paste the clauses.'); }
+    }, true);
+  }
+  function detectPrompt(d, doc, pages, part) {
+    const ct = d.ct; const hasImages = pages.some((p) => p.image); const hasText = pages.some((p) => p.text);
+    const existing = ct.items.map((x) => `- key "${x.key}", name "${x.name}"`).join('\n'); const evs = ct.events.map((x) => `- "${x.name}"`).join('\n');
+    const nums = pages.map((p) => p.n);
+    return `You are helping a Tennessee real estate agent pull deadline terms out of ONE transaction document so the agent can check each one by hand against the signed copy. Report only what this document itself shows.
+${part ? `\nThis is part ${part.i} of ${part.of}: PDF pages ${nums[0]} to ${nums[nums.length - 1]} of ${part.total}. Other parts are read separately, so report only what is on these pages. If the signature pages or the definition of "days" are not in this part, use null for fullySigned and for dayRule.quote.\n` : ''}
+Rules:
+- Never fill a gap from what you know about any standard form or its usual terms. If a blank is empty, a handwritten or typed entry is hard to read, a checkbox is ambiguous, a signature, date or time is missing, or two places disagree, use null for that value and explain in "unclear".
+- A printed option counts only if its checkbox is visibly marked. If a group of boxes has none marked, or more than one, say so in "unclear". Sections headed "this box must be checked" are not part of the agreement unless checked: do not report their deadlines as active, list them in "warnings" instead.
+- If a checked box waives something (for example a financing contingency, an inspection, or the right to request repairs), report that item with "waived": true and quote the checked line.
+- Typed or handwritten Special Stipulations, addenda and counteroffers override the printed text. Report deadlines they create (survey, septic, access, utilities, short-term-rental review and so on) as key "custom".
+- Quote the supporting words exactly in "quote" (at most 400 characters), including the filled-in value. "page" is the page number printed in the footer if visible, otherwise the PDF page number. "section" is the printed section label plus the margin line numbers if the form has them, for example "8.D, lines 307-312".
+- Do not calculate any due date. Report the number of days, what starts the clock, and any fixed date written in the document.
+- A date triggered by an event (binding agreement, receipt of a notice, delivery of a document, closing) is "counted"; a calendar date written in the document is "fixed".
+- "startsFrom" must be exactly the name of an event in your "events" list or in the lists below, or the name of a deadline (for example "Closing"). If the clock starts from something not listed, add it to "events" (with null date if it has not happened) and use that name. "direction" is "before" when the days are counted back from that point (for example "not later than 7 days before Closing"), otherwise "after".
+- "conditional" is true when the deadline exists only if something else happens first (for example a cure period after a demand, or a step that follows a failure to pay). The main contingency and closing deadlines are not conditional.
+- Do not report an event or deadline only to say it is not on these pages; leave it out. If the definition of days is not on these pages, leave "unit" null without comment.
+- The Binding Agreement Date is the date and time written in the acknowledgement of receipt of the final accepted offer, usually at the end. Do not substitute an offer date or a signature date for it; if that acknowledgement is blank, report the event with null date and say so.
+- Dates as YYYY-MM-DD and times as HH:MM (24 hour); null if not written. If am/pm is not marked, time is null and "unclear" says so.
+- "formVersion" is the version printed in the page footer, exactly as printed. "formName" is the printed form number and title.
+- "fullySigned" is true only if every party signature line on these pages has a signature and its date; false if any is visibly empty or the seller's accept/counter/reject choice is unmarked or is not "accepts"; null if you cannot tell or the signature page is not here. Describe what you saw in "signatureEvidence".
+- "dayRule" is the document's own definition of how days are counted, when deadlines end, and what happens on weekends and holidays, with any deadlines it names as exceptions.${hasImages ? '\n- Page pictures are attached in page order. Read the document from them.' + (hasText ? ' Extracted text is included too; where they differ, trust the picture.' : '') : '\n- Only extracted text is available. Checkboxes, handwriting and signatures may be missing from it: say so in "warnings" instead of guessing.'}
+
+The timeline already has these deadlines (reuse the same "key" and "name" when this document sets or changes one of them; use key "custom" for anything else):
+${existing || '- none'}
+And these clock-starting events (reuse the same name when this document gives one a date):
+${evs || '- none'}
+
+Reply with only one JSON object in this shape:
+{"docType":"contract|counter|amendment|notice|other","formName":string|null,"formVersion":string|null,"fullySigned":true|false|null,"signatureEvidence":string,
+ "events":[{"name":string,"date":string|null,"time":string|null,"isNotice":boolean,"page":number|null,"section":string|null,"quote":string,"unclear":string|null}],
+ "items":[{"key":string,"name":string,"owes":string|null,"kind":"fixed"|"counted","fixedDate":string|null,"startsFrom":string|null,"direction":"after"|"before","days":number|null,"conditional":boolean,"unit":"calendar"|"business"|null,"waived":boolean,"page":number|null,"section":string|null,"quote":string,"unclear":string|null}],
+ "dayRule":{"quote":string|null,"page":number|null,"section":string|null,"dayOneIsDayAfter":true|false|null,"weekendHolidayMovesToNextBusinessDay":true|false|null,"exceptions":[string]},
+ "warnings":[string]}
+
+Document type the agent chose: ${docKind(doc.kind)}. Document name: ${doc.name}.
+${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n===== PDF PAGE ${p.n} =====\n` + p.text).join('\n').slice(0, 150000) : ''}`;
+  }
+  // Join the reads of several page batches into one result. Disagreements are kept as "unclear", never resolved silently.
+  function mergeReads(outs) {
+    const good = outs.filter((o) => o && typeof o === 'object' && !Array.isArray(o)); if (!good.length) return null;
+    const first = (k) => { const o = good.find((x) => x[k] != null && x[k] !== ''); return o ? o[k] : null; };
+    const m = { docType: first('docType'), formName: first('formName'), formVersion: first('formVersion'), events: [], items: [], warnings: [] };
+    const sig = good.map((o) => o.fullySigned).filter((v) => v === true || v === false);
+    m.fullySigned = sig.includes(false) ? false : sig.includes(true) ? true : null;
+    m.signatureEvidence = good.map((o) => str(o.signatureEvidence, 200)).filter(Boolean).join(' ');
+    m.dayRule = (good.find((o) => o.dayRule && o.dayRule.quote) || {}).dayRule || {};
+    const ver = (v) => str(v, 60).replace(/^\s*version\s*/i, '').trim(); if (m.formVersion) m.formVersion = ver(m.formVersion);
+    const versions = Array.from(new Set(good.map((o) => ver(o.formVersion)).filter(Boolean))); if (versions.length > 1) m.warnings.push('Pages show different form versions: ' + versions.join(', '));
+    const val = (x) => (x.waived ? 'w' : '') + '|' + (x.date || x.fixedDate || '') + '|' + (x.time || '') + '|' + (x.days == null ? '' : x.days);
+    const add = (list, x, id) => {
+      const prev = list.find((y) => id(y) === id(x)); if (!prev) { list.push(Object.assign({}, x)); return; }
+      const pe = val(prev) === '|||', xe = val(x) === '|||';
+      const sa = str(prev.startsFrom, 160).toLowerCase(), sb = str(x.startsFrom, 160).toLowerCase(); const clash = sa && sb && sa !== sb ? `Another page (${x.page ? 'p. ' + x.page : 'elsewhere'}) starts this clock from "${str(x.startsFrom, 120)}" instead of "${str(prev.startsFrom, 120)}": "${str(x.quote, 160)}"` : '';
+      if (pe && !xe) { const keep = prev.unclear; Object.assign(prev, x); if (clash) prev.unclear = [clash, str(x.unclear, 200)].filter(Boolean).join(' '); else if (!x.unclear && keep && (prev.date || prev.fixedDate || prev.days != null)) prev.unclear = null; }
+      else if (clash) prev.unclear = [clash, str(prev.unclear, 200)].filter(Boolean).join(' ');
+      else if (pe && xe && (x.page || x.quote) && x.unclear) { prev.unclear = x.unclear; if (x.page) prev.page = x.page; if (x.section) prev.section = x.section; if (x.quote) prev.quote = x.quote; }
+      else if (!pe && !xe && val(prev) !== val(x)) prev.unclear = [str(prev.unclear, 200), `Another page (${x.page ? 'p. ' + x.page : 'elsewhere'}) gives a different value: "${str(x.quote, 160)}"`].filter(Boolean).join(' ');
+    };
+    good.forEach((o) => {
+      (Array.isArray(o.events) ? o.events : []).forEach((x) => { if (x && x.name) add(m.events, x, (y) => str(y.name, 160).toLowerCase()); });
+      (Array.isArray(o.items) ? o.items : []).forEach((x) => { if (x && x.name) add(m.items, x, (y) => (y.key && y.key !== 'custom' ? 'k:' + y.key : 'n:' + str(y.name, 120).toLowerCase())); });
+      (Array.isArray(o.warnings) ? o.warnings : []).forEach((w) => { w = str(w, 300); if (w && !m.warnings.includes(w)) m.warnings.push(w); });
+    });
+    return m;
+  }
+  const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || ''); const isTime = (s) => /^\d{2}:\d{2}$/.test(s || '');
+  const str = (v, n) => (typeof v === 'string' ? v : v == null ? '' : String(v)).slice(0, n || 400);
+  const READ_ERR = { not_granted: 'Claude was not allowed for this page, so nothing was read.', rate_limited: 'Claude is busy or your usage limit is reached. Try again later.', refused: 'Claude declined to read this document.', prompt_too_large: 'This document is too long to read in one pass. Paste only the clauses with dates.', invalid_json: 'The read came back garbled. Try again, or enter the terms by hand.', images_unavailable: 'Page pictures could not be sent from this view.', image_rejected: 'A page picture was rejected. Try pasting the text instead.' };
+  // pages: [{n, text, image}]; per: page pictures allowed per request (0 when only text is sent).
+  async function detect(d, doc, pages, per, warn) {
+    const sample = CRM.ai(); if (!sample) { notice('Automatic reading is not available in this view. Enter the terms by hand.'); return; }
+    warn = (warn || []).slice();
+    const batches = []; if (per && pages.some((p) => p.image)) { for (let i = 0; i < pages.length; i += per) batches.push(pages.slice(i, i + per)); } else batches.push(pages);
+    const b = busy('Looking for dates and clauses'); const outs = []; let failed = 0, lastErr = null;
+    for (let i = 0; i < batches.length; i++) {
+      if (b.signal.aborted) break;
+      b.step(batches.length > 1 ? `Claude is reading part ${i + 1} of ${batches.length}. Each part can take a minute.` : 'Claude is reading. This can take a minute or two.');
+      const part = batches.length > 1 ? { i: i + 1, of: batches.length, total: pages[pages.length - 1].n } : null;
+      const images = batches[i].map((p) => p.image).filter(Boolean);
+      try { outs.push(await sample.json(detectPrompt(d, doc, batches[i], part), Object.assign({ signal: b.signal, modelTier: 'complex', cache: false }, images.length ? { images } : {}))); }
+      catch (e) {
+        if (b.signal.aborted || (e && e.code === 'cancelled')) break;
+        lastErr = e; failed++;
+        if (e && ['not_granted', 'rate_limited', 'refused', 'images_unavailable'].includes(e.code)) break;
+        warn.push(`Pages ${batches[i][0].n} to ${batches[i][batches[i].length - 1].n} could not be read. Check them by hand.`);
+      }
+    }
+    b.close(); if (b.signal.aborted) return;
+    const out = mergeReads(outs);
+    if (!out) { notice(((lastErr && READ_ERR[lastErr.code]) || (failed ? 'The automatic read failed. Nothing was added.' : 'The automatic read returned nothing usable.')) + ' You can still add the document by hand.'); return; }
+    if (failed && outs.length < batches.length && lastErr && READ_ERR[lastErr.code] && !warn.some((w) => w.indexOf('could not be read') >= 0)) warn.push(`The read stopped early: ${READ_ERR[lastErr.code]} Only part of the document was read.`);
+    reviewDetected(d, doc, out, warn);
+  }
+  function reviewDetected(d, doc, out, extra) {
+    const ct = d.ct; const evs = (Array.isArray(out.events) ? out.events : []).filter((x) => x && x.name).slice(0, 20); const its = (Array.isArray(out.items) ? out.items : []).filter((x) => x && x.name).slice(0, 40);
+    const rule = out.dayRule && typeof out.dayRule === 'object' ? out.dayRule : {}; const warns = (Array.isArray(out.warnings) ? out.warnings : []).map((x) => str(x, 300)).filter(Boolean);
+    (extra || []).slice().reverse().forEach((w) => warns.unshift(w));
+    const ref = (x) => [x.page ? 'p. ' + Number(x.page) : '', str(x.section, 80)].filter(Boolean).join(', ');
+    const findItem = (x) => ct.items.find((y) => (x.key && x.key !== 'custom' && y.key === x.key) || y.name.toLowerCase() === str(x.name, 120).toLowerCase());
+    const findEv = (name) => ct.events.find((y) => y.name.toLowerCase() === str(name, 160).toLowerCase());
+    const line = (i, kind, title, detail, x, note) => `<label class="det ${x.unclear ? 'warn' : ''}"><input type="checkbox" name="${kind}${i}" ${kind === 'it' && (x.conditional || (x.waived && !findItem(x))) ? '' : 'checked'}><div class="grow"><div class="t">${esc(title)} <span class="badge">${esc(note)}</span>${x.conditional ? ' <span class="badge">Only if triggered</span>' : ''}</div><div class="m">${esc(detail)}${ref(x) ? ' · ' + esc(ref(x)) : ''}</div>${x.quote ? `<blockquote>${esc(str(x.quote, 400))}</blockquote>` : ''}${x.unclear ? `<div class="late">Unclear: ${esc(str(x.unclear, 300))}</div>` : ''}</div></label>`;
+    modal({
+      title: 'Review what was found', wide: true, submit: 'Add ticked lines as Proposed',
+      body: `<p class="sub lead">Claude read this document and proposes the lines below. Nothing is confirmed. Untick anything wrong, then check each one against the signed pages. Lines that apply only if something else happens first start unticked.</p>
+        ${warns.length ? `<ul class="flags">${warns.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        <div class="form-grid">
+          <div class="f"><label>Document name</label><input name="name" value="${esc(doc.name)}" autocomplete="off"></div>
+          <div class="f"><label>Type</label><select name="kind">${opts(DOC_KINDS, DOC_KINDS.some((k) => k.value === out.docType) && !ct.docs.includes(doc) ? out.docType : doc.kind)}</select></div>
+          <div class="f"><label>Signatures</label><select name="status">${opts(DOC_STATUS, doc.status)}</select><div class="hint">The read says: ${out.fullySigned === true ? 'looks fully signed' : out.fullySigned === false ? 'something looks unsigned' : 'could not tell'}. ${esc(str(out.signatureEvidence, 240))} Check the signature pages yourself before choosing signed.</div></div>
+          <div class="f"><label>Form version found</label><input name="formVersion" value="${esc(str(out.formVersion, 60) || ct.formVersion)}" autocomplete="off"><div class="hint">${esc(str(out.formName, 100))}</div></div></div>
+        ${rule.quote ? `<div class="det-h">Day-counting rule found${ref(rule) ? ' (' + esc(ref(rule)) + ')' : ''}</div><blockquote>${esc(str(rule.quote, 600))}</blockquote><div class="hint">Applied to new lines below as a starting point${Array.isArray(rule.exceptions) && rule.exceptions.length ? ', except: ' + esc(rule.exceptions.map((x) => str(x, 60)).join(', ')) : ''}. Each line still needs its rule checked.</div>` : '<div class="hint">No day-counting rule was found in this document. Set the weekend and holiday rule on each line by hand.</div>'}
+        <div class="det-h">Events (${evs.length})</div>${evs.map((x, i) => { const e = findEv(x.name); return line(i, 'ev', x.name, isDate(x.date) ? D.long(x.date) + (isTime(x.time) ? ' ' + x.time : ', no time written') : 'No date written', x, !e ? 'New event' : !e.date ? 'Fills in a date' : e.date === x.date ? 'Matches' : 'Conflicts with ' + D.long(e.date)); }).join('') || '<div class="hint">None found.</div>'}
+        <div class="det-h">Deadlines (${its.length})</div>${its.map((x, i) => { const e = findItem(x); return line(i, 'it', x.name, x.waived ? 'Waived or removed' : x.kind === 'fixed' ? (isDate(x.fixedDate) ? 'Fixed date ' + D.long(x.fixedDate) : 'Fixed date not written') : `${x.days == null ? 'Days not written' : x.days + ' ' + (x.unit === 'business' ? 'business' : 'calendar') + ' days'} from ${str(x.startsFrom, 120) || 'an event that is not stated'}`, x, !e ? 'New deadline' : ct.docs.includes(doc) || e.docId || e.days !== '' || e.fixedDate ? 'Proposed change' : 'Fills in the outline'); }).join('') || '<div class="hint">None found.</div>'}`,
+      onSubmit(f) {
+        if (!f.name.trim()) { toast('Give the document a name'); return false; }
+        Object.assign(doc, { name: f.name.trim(), kind: f.kind, status: f.status, evidence: str(out.signatureEvidence, 300) });
+        if (!ct.docs.includes(doc)) ct.docs.push(doc);
+        if (f.formVersion.trim() && doc.kind === 'contract') ct.formVersion = f.formVersion.trim();
+        let added = 0, changed = 0;
+        const exc = (Array.isArray(rule.exceptions) ? rule.exceptions : []).map((x) => str(x, 60).toLowerCase());
+        evs.forEach((x, i) => {
+          if (!f['ev' + i]) return; const e = findEv(x.name); const date = isDate(x.date) ? x.date : ''; const time = isTime(x.time) ? x.time : '';
+          if (!e) { ct.events.push(blankEvent({ name: str(x.name, 160), date, time, needsTime: x.isNotice !== false, docId: doc.id, note: str(x.unclear, 300), checked: false })); added++; }
+          else if (!e.date && date) { Object.assign(e, { date, time, docId: doc.id, checked: false }); changed++; }
+          else if (date && e.date !== date) { e.conflict = `"${doc.name}" shows ${D.long(date)}${time ? ' ' + time : ''}`; changed++; }
+        });
+        its.forEach((x, i) => {
+          if (!f['it' + i]) return; const e = findItem(x); const section = ref(x); const clause = str(x.quote, 400); const days = x.days == null || isNaN(Number(x.days)) ? '' : Number(x.days);
+          const trigE = x.startsFrom ? findEv(x.startsFrom) : null; const trigI = !trigE && x.startsFrom ? ct.items.find((y) => y.name.toLowerCase() === str(x.startsFrom, 120).toLowerCase()) : null;
+          const nm = str(x.name, 120).toLowerCase(); const isExc = ['closing', 'possession', 'repair', 'expiration', 'offer'].some((w) => nm.indexOf(w) >= 0 && exc.some((n) => n.indexOf(w) >= 0));
+          const filled = e && (e.docId || e.days !== '' || e.fixedDate);
+          if (e && filled) { e.pending = { docId: doc.id, fixedDate: x.kind === 'fixed' && isDate(x.fixedDate) ? x.fixedDate : '', days: x.kind === 'fixed' ? '' : days, waive: !!x.waived, section, clause, at: nowStamp() }; if (x.unclear) e.flag = 'Auto-read: ' + str(x.unclear, 600); itHist(e, `Change proposed by ${doc.name} (read automatically)`); changed++; return; }
+          const t = e || blankItem({ key: 'custom', name: str(x.name, 120) });
+          Object.assign(t, { owes: OWES.includes(x.owes) ? x.owes : t.owes, kind: x.kind === 'fixed' ? 'fixed' : 'triggered', fixedDate: isDate(x.fixedDate) ? x.fixedDate : '', days, unit: x.unit === 'business' ? 'business' : 'calendar', docId: doc.id, section, clause, status: x.waived ? 'waived' : 'proposed', ruleChecked: false, flag: x.unclear ? 'Auto-read: ' + str(x.unclear, 600) : t.flag });
+          if (x.direction === 'before') t.dir = 'before'; else if (!e) t.dir = 'after';
+          if (x.waived) t.waivedNote = doc.name + (section ? ', ' + section : '') + ' (read automatically, check it)';
+          if (x.kind !== 'fixed') { if (trigE) t.trigger = 'ev:' + trigE.id; else if (trigI) t.trigger = 'it:' + trigI.id; else if (!e) t.trigger = ''; }
+          if (x.kind !== 'fixed' && rule.dayOneIsDayAfter != null) t.startNext = rule.dayOneIsDayAfter !== false;
+          t.roll = isExc ? 'none' : e && ['closing', 'possession', 'finalinsp'].includes(e.key) ? t.roll : rule.weekendHolidayMovesToNextBusinessDay === true ? 'next' : rule.weekendHolidayMovesToNextBusinessDay === false ? 'none' : t.roll;
+          itHist(t, `Read automatically from ${doc.name} as Proposed`);
+          if (!e) ct.items.push(t); added++;
+        });
+        ctLog(d, `Read "${doc.name}" automatically: ${added} added or filled, ${changed} proposed changes or conflicts`);
+        save(); render(); toast(`${added} line${added === 1 ? '' : 's'} added as Proposed${changed ? `, ${changed} to compare` : ''}`);
+      },
+    });
+  }
+
+
   // ---------- search / jump box ----------
   function setupSearch() {
     const inp = $('#globalSearch'); const box = $('#searchResults'); let idx = 0; let items = [];
@@ -1225,12 +1860,13 @@
     if (el.closest('button, input, select, textarea, label, summary, a')) return;
     const et = el.closest('[data-edittask]'); if (et) { const x = S.tasks.find((y) => y.id === et.dataset.edittask); if (x) editTask(x); return; }
     const ap = el.closest('[data-appt]'); if (ap) { const x = S.appts.find((y) => y.id === ap.dataset.appt); if (x) editAppt(x); return; }
-    const dl = el.closest('[data-deal]'); if (dl) { const x = S.deals.find((y) => y.id === dl.dataset.deal); if (x) editDeal(x); return; }
+    const gd = el.closest('[data-godeal]'); if (gd) { go('deal-' + gd.dataset.godeal); return; }
+    const dl = el.closest('[data-deal]'); if (dl) { if (S.deals.some((y) => y.id === dl.dataset.deal)) go('deal-' + dl.dataset.deal); return; }
     const op = el.closest('[data-open]'); if (op) go('person-' + op.dataset.open);
   });
 
   // ---------- boot ----------
-  const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : '';
+  const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : id === 'deals' ? '<span class="count hidden" data-count="deals"></span>' : '';
   $('#nav').innerHTML = PAGES.slice(0, 7).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('')
     + '<div class="nav-label">Set up</div>' + PAGES.slice(7).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span></a>`).join('');
   $('#tabbar').innerHTML = PAGES.filter(([id]) => ['home', 'people', 'tasks', 'deals'].includes(id)).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('') + `<button id="moreBtn" type="button">${ic('more')}<span>More</span></button>`;

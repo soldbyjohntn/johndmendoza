@@ -81,8 +81,8 @@ window.CRM = (function () {
   // ---------- status ----------
   // mode: 'local' (plain website), 'connecting', 'cloud', 'device' (inside Claude but cloud unreachable)
   const st = { mode: 'local', ready: false, timedOut: false, pending: 0, saving: false, error: '' };
-  const has = { gmail: false, calendar: false, downloads: false };
-  let db = null, mcp = null, dl = null;
+  const has = { gmail: false, calendar: false, downloads: false, ai: false };
+  let db = null, mcp = null, dl = null, ask = null;
   let inClaude = false;
 
   // ---------- cloud sync ----------
@@ -260,6 +260,7 @@ window.CRM = (function () {
       db = d; st.mode = 'cloud'; emit('status');
       try { subscribe(); } catch (e) { console.error(e); st.mode = 'device'; st.timedOut = true; emit('status'); }
     });
+    use('sample').then((f) => { ask = f; has.ai = typeof f === 'function'; emit('status'); });
     use('downloads').then((d) => { dl = d; has.downloads = !!d; emit('status'); });
     use('mcp').then((m) => {
       if (!m) return; mcp = m;
@@ -400,6 +401,6 @@ window.CRM = (function () {
     util: { uid, pad, dateStr, todayStr, parseDate, addDays, digits, clone },
     on(fn) { subs.add(fn); }, save, replaceAll, start, sampleCount, removeSample, legacy, importLegacy,
     canOnboard() { return st.mode === 'local' || st.mode === 'device' || st.ready || st.timedOut; },
-    download, tool, toolError, uncertain,
+    download, tool, toolError, uncertain, ai() { return ask; },
   };
 })();
