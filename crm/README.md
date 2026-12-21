@@ -41,6 +41,15 @@ keyboard shortcuts (`/`, `N`, `T`, `G` then a letter, `J` / `K`).
 - **Safeguards:** a reminder when the last backup is over 7 days old, and "Test a backup file" to check a backup opens before you need it.
 - **Phone:** the + button opens a short add-lead form.
 
+## Properties, reminders and checklists
+
+- **Properties** are their own records (and their own cloud collection): address, parcel, type, septic, permits, utilities, access, notes, linked people with a role, and every deal on that property. A new property, deal or quick lead is matched against existing records by parcel number or by street address (so "Ridge View Lane" and "Ridge View Ln" are the same place).
+- **Deadline reminders** (in Claude, with Google Calendar connected): each confirmed contract deadline becomes an event on your own calendar with email and phone alerts. Confirming a new date moves the event; done and waived deadlines lose their alerts. Proposed dates are never sent and nobody is invited. A strip on every page shows overdue deadlines and those due within 48 hours.
+- **Gmail** can be checked by itself while the CRM is open (about every 20 minutes and when you come back to it).
+- **Calls:** after you tap Call and return, the CRM asks how the call went.
+- **Checklists** are editable in Settings, and each item on a deal carries who is responsible, a status (to do, waiting, done, does not apply), a document and a note. Linked items show the source of their Contract Timeline deadline.
+- **Sync check** in Settings reads every collection back from the cloud and compares it with the device.
+
 ## Contract Timeline
 
 Open a deal from the Deals board to get its Contract Timeline. Dotloop stays the source of truth: the CRM keeps a link to the loop and never reads from or writes to Dotloop, sends a notice, or contacts anyone.
@@ -60,4 +69,5 @@ This is a tracking aid, not legal advice. Check every date against the signed do
 - Texts are sent from your phone's messaging app; the CRM copies the message and logs it.
 - Leads are not captured automatically. In Claude, the Lead Inbox lists recent Gmail messages and
   adds the ones you choose.
-- Changes made to an appointment after it is created are not pushed to Google Calendar.
+- Changes made to an appointment after it is created are not pushed to Google Calendar (contract deadline reminders are).
+- Reminders and automatic Gmail checks run only while the CRM is open in a browser; the alerts themselves come from Google Calendar.

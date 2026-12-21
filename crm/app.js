@@ -34,6 +34,7 @@
 
   const ICONS = {
     home: '<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
+    pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
     users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 4.8a3.5 3.5 0 010 6.4M18 14.5c2.2.8 3.5 2.8 3.5 5.5"/>',
     check: '<path d="M4 12.5l5 5L20 6.5"/>',
     tasks: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>',
@@ -326,6 +327,7 @@
       ['events', 'tasks', 'appts', 'deals'].forEach((k) => { S[k] = S[k].filter((x) => !set.has(x.personId)); });
       S.deals.forEach((d) => { if (Array.isArray(d.people)) d.people = d.people.filter((x) => !set.has(x.personId)); });
       S.people.forEach((o) => { if (Array.isArray(o.relations)) o.relations = o.relations.filter((r) => !set.has(r.personId)); });
+      S.properties.forEach((x) => { if (Array.isArray(x.people)) x.people = x.people.filter((l) => !set.has(l.personId)); });
       save(); toast('Deleted');
       if (route.startsWith('person-')) go('people'); else render();
       return true;
@@ -416,12 +418,14 @@
         <div class="f"><label>Stage</label><select name="stage">${opts(s.dealStages, dl.stage)}</select></div>
         <div class="f"><label>Closing date</label><input type="date" name="closeDate" value="${esc(dl.closeDate)}"></div>
         <div class="f"><label>Price</label><input type="number" inputmode="numeric" name="price" value="${esc(dl.price)}"></div>
-        <div class="f"><label>Commission %</label><input type="number" step="0.01" inputmode="decimal" name="commission" value="${esc(dl.commission)}"></div></div>`,
+        <div class="f"><label>Commission %</label><input type="number" step="0.01" inputmode="decimal" name="commission" value="${esc(dl.commission)}"></div>
+        <div class="f full"><label>Property</label><select name="propertyId">${opts(S.properties.slice().sort((a, b) => propLabel(a).localeCompare(propLabel(b))).map((x) => ({ value: x.id, label: propLabel(x) + (x.city ? ', ' + x.city : '') })), dl.propertyId || '', 'None linked')}</select></div></div>`,
       danger: isNew ? null : { label: 'Delete', onClick: () => { S.deals = S.deals.filter((x) => x.id !== dl.id); save(); if (route.startsWith('deal-')) go('deals'); else render(); } },
       onSubmit(d) {
         if (!d.name.trim()) { toast('Give the deal a name'); return false; }
         const prev = dl.stage;
         Object.assign(dl, { name: d.name.trim(), personId: d.personId, type: d.type, closeDate: d.closeDate, price: d.price ? Number(d.price) : '', commission: d.commission ? Number(d.commission) : '' });
+        if (d.propertyId) dl.propertyId = d.propertyId; else { delete dl.propertyId; const hit = isNew ? findProperty((dl.name.split(':')[1] || '').trim(), '') : null; if (hit) { dl.propertyId = hit.id; setTimeout(() => toast(`Linked to your existing record for <b>${esc(propLabel(hit))}</b>`), 600); } }
         if (isNew) { dl.stage = d.stage; if (dl.stage === 'Closed' && !dl.closeDate) dl.closeDate = todayStr(); S.deals.push(dl); if (dl.personId) logEvent(dl.personId, 'system', `Deal created: ${dl.name}`); dealSideEffects(dl); }
         else if (prev !== d.stage) moveDeal(dl, d.stage, true);
         save(); render();
@@ -445,7 +449,7 @@
   // ---------- router ----------
   const view = () => $('#view');
   let route = 'home';
-  const PAGES = [['home', 'Home', 'home'], ['people', 'People', 'users'], ['tasks', 'Tasks', 'tasks'], ['calendar', 'Calendar', 'calendar'], ['deals', 'Deals', 'dollar'], ['inbox', 'Lead Inbox', 'inbox'], ['reports', 'Reports', 'chart'], ['plans', 'Action Plans', 'zap'], ['templates', 'Templates', 'mail'], ['setup', 'Settings', 'sliders']];
+  const PAGES = [['home', 'Home', 'home'], ['people', 'People', 'users'], ['tasks', 'Tasks', 'tasks'], ['calendar', 'Calendar', 'calendar'], ['deals', 'Deals', 'dollar'], ['properties', 'Properties', 'pin'], ['inbox', 'Lead Inbox', 'inbox'], ['reports', 'Reports', 'chart'], ['plans', 'Action Plans', 'zap'], ['templates', 'Templates', 'mail'], ['setup', 'Settings', 'sliders']];
   function cleanRoute(h) {
     let r = String(h || '').replace(/^#\/?/, '').split('?')[0];
     if (r.startsWith('people/')) r = 'person-' + r.slice(7);
@@ -470,9 +474,10 @@
 
   function render() {
     stale = false;
-    const views = { home: renderHome, people: renderPeople, tasks: renderTasks, calendar: renderCalendar, deals: renderDeals, inbox: renderInbox, reports: renderReports, plans: renderPlans, templates: renderTemplates, setup: renderSetup };
+    const views = { home: renderHome, people: renderPeople, tasks: renderTasks, calendar: renderCalendar, deals: renderDeals, inbox: renderInbox, reports: renderReports, plans: renderPlans, templates: renderTemplates, setup: renderSetup, properties: renderProperties };
     if (route.startsWith('person-')) renderPerson(route.slice(7));
     else if (route.startsWith('deal-')) renderDeal(route.slice(5));
+    else if (route.startsWith('property-')) renderProperty(route.slice(9));
     else { if (!views[route]) route = 'home'; views[route](); }
     updateChrome();
     $('#sidebar').classList.remove('open'); $('#scrim').classList.add('hidden');
@@ -486,7 +491,7 @@
     return { icon: 'cloud', text: 'Saved to the cloud', cls: 'ok' };
   }
   function updateChrome() {
-    const navKey = route.startsWith('person-') ? 'people' : route.startsWith('deal-') ? 'deals' : route;
+    const navKey = route.startsWith('person-') ? 'people' : route.startsWith('deal-') ? 'deals' : route.startsWith('property-') ? 'properties' : route;
     $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
     const nl = S.people.filter(isNewLead).length; const od = overdueTasks().length + dueTodayTasks().length;
     $$('[data-count=new]').forEach((el) => { el.textContent = nl; el.classList.toggle('hidden', !nl); });
@@ -497,6 +502,7 @@
     const si = statusInfo();
     $('#syncStatus').className = 'sync ' + si.cls; $('#syncStatus').innerHTML = ic(si.icon) + `<span>${esc(si.text)}</span>`;
     const b = $('#banner'); b.classList.toggle('hidden', !ST.error); b.textContent = ST.error || '';
+    alertBar();
   }
 
   // ---------- Home ----------
@@ -566,6 +572,7 @@
         <a class="card stat" href="#reports"><div class="n">${money(closedYr.reduce((s, d) => s + gci(d), 0))}</div><div class="l">Closed in ${yr}, ${plural(closedYr.length, 'deal')}</div></a>
       </div>
       ${realPeople >= 5 && (bkDays === null || bkDays >= 7) ? `<div class="notice">${bkDays === null ? 'You have not downloaded a backup yet.' : `Your last backup was ${bkDays} days ago.`} <a href="#setup">Download one in Settings</a></div>` : ''}
+      ${homeNotices()}
       <div class="chips home-views">${views}${has.gmail ? `<button class="btn sm" id="chkReplies">${ic('mail')} Check Gmail for replies</button>` : ''}</div>
       ${homeAttention()}
       <div class="grid g-2">
@@ -812,6 +819,7 @@
             <div class="card-b"><select data-applyplan class="wide-sel" aria-label="Start an action plan">${opts(S.plans.filter((pl) => !(p.plans || []).some((x) => x.planId === pl.id)).map((x) => ({ value: x.id, label: x.name })), '', 'Start an action plan')}</select></div>
           </div>
           ${relationsCard(p)}
+          ${propsCard(p)}
           <div class="card"><div class="card-h"><h2>Appointments</h2><div class="spacer"></div><button class="btn sm" data-newappt data-pid="${p.id}">${ic('plus')} Add</button></div>
             ${appts.length ? appts.map((a) => `<div class="row" data-appt="${a.id}"><div class="grow"><div class="t">${esc(a.title)}</div><div class="m">${fmtDate(a.start)} ${fmtTime(a.start)}${a.start.slice(0, 10) < t ? ' · past' : ''}</div></div></div>`).join('') : '<div class="empty">None scheduled.</div>'}
           </div>
@@ -1151,6 +1159,7 @@
       : 'Your data is saved to your private Claude storage and syncs to any device where you open this CRM. A copy is also kept on this device so it opens fast.';
     view().innerHTML = `
       <div class="view-head"><h1>Settings</h1></div>
+      ${setupExtras()}
       <form class="card" id="setForm"><div class="card-h"><h2>Your profile</h2><span class="sub">Fills in your templates</span></div><div class="card-b form-grid">
         <div class="f"><label>Your name</label><input name="agentName" value="${esc(s.agentName)}"></div>
         <div class="f"><label>Brokerage</label><input name="brokerage" value="${esc(s.brokerage)}"></div>
@@ -1165,10 +1174,11 @@
         <div class="f"><label>Deal stages</label><textarea name="dealStages" class="list sm">${esc(s.dealStages.join('\n'))}</textarea><div class="hint">Keep a stage named Closed so commission reports work.</div></div>
         <div class="f"><label>Deal types</label><textarea name="dealTypes" class="list sm">${esc(s.dealTypes.join('\n'))}</textarea></div>
       </div><div class="modal-f"><button class="btn primary" type="submit">Save settings</button></div></form>
-      <div class="card"><div class="card-h"><h2>Your data</h2><span class="sub">${S.people.length} people · ${S.tasks.length} tasks · ${S.deals.length} deals · ${S.events.length} timeline entries</span></div><div class="card-b">
+      <div class="card"><div class="card-h"><h2>Your data</h2><span class="sub">${S.people.length} people · ${S.tasks.length} tasks · ${S.deals.length} deals · ${S.properties.length} properties · ${S.events.length} timeline entries</span></div><div class="card-b">
         <p class="where">${ic(ST.mode === 'cloud' ? 'cloud' : 'key')}<span>${esc(where)}</span></p>
         <div class="btn-row"><button class="btn primary" data-backup>${ic('down')} Download backup</button><button class="btn" data-checkbk>${ic('check')} Test a backup file</button><button class="btn" data-restore>${ic('up')} Restore a backup</button>
-          <button class="btn" data-import>${ic('up')} Import people (CSV)</button><button class="btn" data-export>${ic('down')} Export people (CSV)</button><button class="btn" data-dupes>${ic('swap')} Find duplicates</button></div>
+          <button class="btn" data-import>${ic('up')} Import people (CSV)</button><button class="btn" data-export>${ic('down')} Export people (CSV)</button><button class="btn" data-dupes>${ic('swap')} Find duplicates</button><button class="btn" data-exportprops>${ic('down')} Export properties (CSV)</button>${ST.mode === 'cloud' ? `<button class="btn" data-synccheck>${ic('cloud')} Run a sync check</button>` : ''}</div>
+        ${s.syncChecked ? `<p class="sub">Last sync check ${fmtDateTime(s.syncChecked)}.</p>` : ''}
         <p class="sub">${s.lastBackup ? `Last backup downloaded ${fmtDate(s.lastBackup)}.` : 'No backup downloaded yet.'} A browser page cannot save files on a schedule, so Home reminds you after 7 days.</p>
         <div class="btn-row">${sampleN ? `<button class="btn" data-rmsample>Remove sample data (${sampleN} people)</button>` : `<button class="btn" data-sample>Add sample data</button>`}<button class="btn danger" data-clearall>Erase everything</button></div>
       </div></div>
@@ -1188,9 +1198,10 @@
     on('[data-checkbk]', () => pickFile('.json,application/json', (txt) => {
       let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is NOT a usable CRM backup. It could not be read. Download a fresh one.'); return; }
       const n = (k) => (Array.isArray(d[k]) ? d[k].length : 0); const bad = d.people.filter((p) => !p || !p.id).length;
-      notice(`This backup can be restored.\n\nIt holds ${n('people')} people, ${n('tasks')} tasks, ${n('appts')} appointments, ${n('deals')} deals (${(d.deals || []).filter((x) => x && x.ct).length} with a Contract Timeline), ${n('events')} timeline entries, ${n('plans')} plans and ${n('templates')} templates.${bad ? `\n\n${bad} people records look damaged.` : ''}\n\nYour CRM now has ${S.people.length} people and ${S.deals.length} deals. Nothing was changed.`);
+      notice(`This backup can be restored.\n\nIt holds ${n('people')} people, ${n('tasks')} tasks, ${n('appts')} appointments, ${n('deals')} deals (${(d.deals || []).filter((x) => x && x.ct).length} with a Contract Timeline), ${n('properties')} properties, ${n('events')} timeline entries, ${n('plans')} plans and ${n('templates')} templates.${bad ? `\n\n${bad} people records look damaged.` : ''}\n\nYour CRM now has ${S.people.length} people and ${S.deals.length} deals. Nothing was changed.`);
     }));
     on('[data-dupes]', dupFlow);
+    wireSetupExtras(v);
     on('[data-restore]', () => pickFile('.json,application/json', (txt) => {
       let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is not a CRM backup.'); return; }
       ask(`Replace everything in your CRM with this backup (${d.people.length} people)?`, { ok: 'Restore', danger: true }).then((ok) => { if (!ok) return; CRM.replaceAll(d); toast('Backup restored'); render(); });
@@ -1367,15 +1378,16 @@
       });
       if (df.length || blank) out.verify.push({ d, text: [blank ? `${blank} deadline${blank === 1 ? '' : 's'} not filled in yet` : '', df[0] || '', df.length > 1 ? `${df.length - 1} more to check` : ''].filter(Boolean).join(' · ') });
     });
+    checklistAttention(out);
     ['overdue', 'today', 'week'].forEach((k) => out[k].sort((a, b) => a.due.localeCompare(b.due)));
     return out;
   }
   function homeAttention() {
-    const a = attention(); const any = S.deals.some((d) => d.ct);
+    const a = attention(); const any = S.deals.some((d) => d.ct || Array.isArray(d.checklist));
     const groups = [['overdue', 'Overdue', 'red'], ['today', 'Due today', 'red'], ['week', 'Next 7 days', 'blue'], ['waiting', 'Waiting on someone', 'gold'], ['verify', 'Needs verification', 'gold']];
-    const row = (x) => `<div class="row" data-godeal="${esc(x.d.id)}"><div class="grow"><div class="t">${esc(x.it ? x.it.name : 'Contract')}</div><div class="m">${esc(x.d.name)}${x.text ? ' · ' + esc(x.text) : ''}${x.it && x.it.owes && !x.text ? ' · ' + esc(x.it.owes) + ' owes it' : ''}</div></div>${x.due ? `<div class="when-due">${esc(fmtDue(x.due, x.d.ct.tz))}</div>` : ''}</div>`;
+    const row = (x) => `<div class="row" data-godeal="${esc(x.d.id)}"><div class="grow"><div class="t">${esc(x.it ? x.it.name : x.title || 'Contract')}</div><div class="m">${esc(x.d.name)}${x.text ? ' · ' + esc(x.text) : ''}${x.it && x.it.owes && !x.text ? ' · ' + esc(x.it.owes) + ' owes it' : ''}</div></div>${x.due ? `<div class="when-due">${esc(x.dueText || fmtDue(x.due, x.d.ct.tz))}</div>` : ''}</div>`;
     return `<div class="card attn"><div class="card-h"><h2>Deals needing attention</h2><span class="sub">Reminders use only dates you confirmed</span><div class="spacer"></div><a class="btn sm" href="#deals">Deals</a></div>
-      ${!any ? '<div class="empty">No contract timelines yet. Open a deal and start one to track its deadlines here.</div>' : `<div class="attn-grid">${groups.map(([k, label, cls]) => `<div class="attn-col"><div class="attn-h"><span class="badge ${cls}">${a[k].length}</span> ${label}</div>
+      ${!any ? '<div class="empty">No contract timelines or checklists yet. Open a deal and start one to track it here.</div>' : `<div class="attn-grid">${groups.map(([k, label, cls]) => `<div class="attn-col"><div class="attn-h"><span class="badge ${cls}">${a[k].length}</span> ${label}</div>
         ${a[k].length ? a[k].slice(0, 5).map(row).join('') + (a[k].length > 5 ? `<div class="row sub">and ${a[k].length - 5} more</div>` : '') : '<div class="attn-none">None</div>'}</div>`).join('')}</div>`}</div>`;
   }
 
@@ -1386,7 +1398,7 @@
     const p = person(d.personId); const ct = d.ct && Array.isArray(d.ct.items) ? d.ct : null;
     const head = `<div class="crumbs"><a href="#deals">${ic('left')} Deals</a></div>
       <div class="card deal-head"><div class="grow"><h1>${esc(d.name)}</h1>
-        <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}</div></div>
+        <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}${dealPropLine(d)}</div></div>
         <button class="btn" data-editdeal>${ic('edit')} Edit deal</button></div>${dealExtras(d)}`;
     if (!ct) {
       view().innerHTML = head + `<div class="card welcome ct-start"><h2>Contract Timeline</h2>
@@ -1924,7 +1936,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     if (!pool.length) { notice('No open leads or clients have an email address yet.'); return; }
     const byMail = new Map(); pool.forEach((p) => p.emails.forEach((e) => byMail.set(normEmail(e), p)));
     const q = `newer_than:14d {${pool.map((p) => p.emails.map((e) => `from:${e}`).join(' ')).join(' ')}}`;
-    gmailRun(btn, q, 50, (m) => byMail.get(normEmail(m.sender)), (added, replied) => { render(); if (!added) toast(`No new replies from your ${pool.length} most recent open contacts`); else notice(`${added} received email${added === 1 ? '' : 's'} added to timelines.${replied.length ? `\n\nWaiting on a reply from you:\n• ${replied.join('\n• ')}` : ''}`); });
+    gmailRun(btn, q, 50, (m) => byMail.get(normEmail(m.sender)), (added, replied) => { if (S.settings.autoGmail === undefined) { S.settings.autoGmail = true; save(); } render(); if (!added) toast(`No new replies from your ${pool.length} most recent open contacts`); else notice(`${added} received email${added === 1 ? '' : 's'} added to timelines.${replied.length ? `\n\nWaiting on a reply from you:\n• ${replied.join('\n• ')}` : ''}`); });
   }
 
   // ----- relationships and merging -----
@@ -1956,6 +1968,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     S.deals.forEach((d) => { if (d.personId === gone.id) d.personId = keep.id; if (Array.isArray(d.people)) { d.people.forEach((x) => { if (x.personId === gone.id) x.personId = keep.id; }); d.people = d.people.filter((x, i, a) => x.personId !== d.personId && a.findIndex((y) => y.personId === x.personId) === i); } });
     S.people.forEach((o) => { if (Array.isArray(o.relations)) { o.relations.forEach((r) => { if (r.personId === gone.id) r.personId = keep.id; }); o.relations = o.relations.filter((r, i, a) => r.personId !== o.id && a.findIndex((y) => y.personId === r.personId) === i); } });
     keep.relations = (keep.relations || []).concat(gone.relations || []).filter((r, i, a) => r.personId !== keep.id && r.personId !== gone.id && a.findIndex((y) => y.personId === r.personId) === i);
+    S.properties.forEach((x) => { if (Array.isArray(x.people)) { x.people.forEach((l) => { if (l.personId === gone.id) l.personId = keep.id; }); x.people = x.people.filter((l, i, a) => a.findIndex((y) => y.personId === l.personId) === i); } });
     S.people = S.people.filter((o) => o.id !== gone.id);
     logEvent(keep.id, 'system', `Merged with a duplicate record: ${fullName(gone)}${gone.source ? ' (source ' + gone.source + ')' : ''}`);
   }
@@ -1996,6 +2009,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
         <div class="f"><label>Phone</label><input name="phone" inputmode="tel" autocomplete="off"></div><div class="f"><label>Email</label><input name="email" inputmode="email" autocomplete="off" autocapitalize="none"></div>
         <div class="f"><label>Where from</label><select name="source">${opts(s.sources, s.sources.includes('Sign Call') ? 'Sign Call' : s.sources[0])}</select></div>
         <div class="f"><label>Follow up</label><select name="follow">${opts([{ value: 'plan', label: s.newLeadPlanId && S.plans.some((x) => x.id === s.newLeadPlanId) ? 'Start my new-lead plan' : 'Call tomorrow' }, { value: 'today', label: 'Call today' }, { value: 'none', label: 'Nothing yet' }], 'plan')}</select></div>
+        <div class="f full"><label>Property they asked about</label><input name="prop" autocomplete="off" placeholder="Address, if any"></div>
         <div class="f full"><label>Note</label><textarea name="note" class="short" placeholder="What they want. Use your keyboard's microphone to dictate."></textarea></div></div>
         <button type="button" class="btn sm ghost" id="fullForm">More fields</button>`,
       onOpen(form) { $('#fullForm', form).onclick = () => { const f = Object.fromEntries(new FormData(form).entries()); const parts = f.name.trim().split(/\s+/).filter(Boolean); m.close(); addPerson({ firstName: parts.shift() || '', lastName: parts.join(' '), phones: f.phone ? [digits(f.phone)] : [], emails: f.email ? [f.email.trim().toLowerCase()] : [], tags: [], stage: 'Lead', source: f.source, background: f.note }); }; },
@@ -2009,7 +2023,9 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
         const planOk = s.newLeadPlanId && S.plans.some((x) => x.id === s.newLeadPlanId);
         if (f.follow === 'plan' && planOk) applyPlan(p.id, s.newLeadPlanId);
         else if (f.follow !== 'none') S.tasks.push({ id: uid(), personId: p.id, title: 'Call new lead', type: 'Call', due: f.follow === 'today' ? todayStr() : addDays(todayStr(), 1), done: false, why: 'Set when you added this lead' });
-        S.settings.onboarded = true; save(); toast(`Added <b>${esc(fullName(p))}</b>`); go('person-' + p.id);
+        let propMsg = '';
+        if (f.prop && f.prop.trim()) { let x = findProperty(f.prop, ''); if (x) propMsg = `. You already know this property${owners(x).length ? ` (owner: ${esc(owners(x).map(fullName).join(', '))})` : ''}`; else { x = { id: uid(), address: f.prop.trim(), city: '', county: '', parcel: '', kind: 'Other', status: '', mls: '', beds: '', baths: '', acres: '', septic: '', permits: '', utilities: '', access: '', link: '', people: [], notes: [], created: new Date().toISOString() }; S.properties.push(x); } linkPersonToProp(x, p.id, 'Asked about it'); }
+        S.settings.onboarded = true; save(); toast(`Added <b>${esc(fullName(p))}</b>${propMsg}`); go('person-' + p.id);
       } });
   }
 
@@ -2027,23 +2043,24 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   function dealExtras(d) {
     const ppl = dealPeople(d); const ids = new Set(ppl.map((x) => x.p.id));
     const comm = S.events.filter((e) => ids.has(e.personId) && ['call', 'text', 'email', 'note', 'appt'].includes(e.type)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
-    const cl = Array.isArray(d.checklist) ? d.checklist : null; const done = cl ? cl.filter((x) => x.done).length : 0;
+    const cl = Array.isArray(d.checklist) ? d.checklist : null; const done = cl ? cl.filter((x) => clState(x) === 'done').length : 0; const clN = cl ? cl.filter((x) => clState(x) !== 'na').length : 0;
     const link = (x) => { if (!x.key || !d.ct || !Array.isArray(d.ct.items)) return ''; const it = d.ct.items.find((y) => y.key === x.key); if (!it) return ''; const s = ctState(d, it); const due = it.status === 'confirmed' ? it.confirmedDue : s.r.due; return ` <span class="badge ${s.badge[1]}">${s.badge[0]}</span>${due && it.status !== 'waived' && it.status !== 'done' ? ` <span class="m">${esc(fmtDue(due, d.ct.tz))}</span>` : ''}`; };
     return `<div class="grid g-2">
       <div class="card"><div class="card-h"><h2>People on this deal</h2><div class="spacer"></div><button class="btn sm" data-adddp>${ic('plus')} Add person</button></div>
         ${ppl.length ? ppl.map(({ p, role, primary }) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${esc(role)}${p.prefContact ? ' · prefers ' + esc(p.prefContact.toLowerCase()) : ''}</div></div>${contactBtns(p)}${primary ? '' : `<button class="icon-btn" data-rmdp="${esc(p.id)}" aria-label="Remove from deal" title="Remove from deal">${ic('x')}</button>`}</div>`).join('') : '<div class="empty">No one linked. Use Edit deal to pick the main contact.</div>'}</div>
       <div class="card"><div class="card-h"><h2>Recent communication</h2><span class="sub">Everyone on this deal</span></div>
         ${comm.length ? comm.map((e) => { const p = person(e.personId); return `<div class="row" data-open="${p.id}"><span class="ev-ico ${esc(e.type)} sm">${ic(evIcon[e.type] || 'note')}</span><div class="grow"><div class="t reg"><b>${esc(fullName(p))}</b>: ${esc(((e.dir === 'in' ? 'Received. ' : '') + (e.outcome ? e.outcome + '. ' : '') + (e.subject ? e.subject + '. ' : '') + (e.body || '')).slice(0, 110))}</div><div class="m">${evLabel[e.type]} · ${ago(e.date)}</div></div></div>`; }).join('') : '<div class="empty">No calls, texts, emails or notes logged for these people yet.</div>'}</div></div>
-      <div class="card"><div class="card-h"><h2>Checklist</h2>${cl ? `<span class="sub">${done} of ${cl.length} done</span>` : ''}<div class="spacer"></div>${cl ? `<button class="btn sm" data-addcl>${ic('plus')} Add item</button>` : ''}</div>
-        ${cl ? (cl.map((x) => `<div class="row cl ${x.done ? 'done' : ''}"><button class="check ${x.done ? 'on' : ''}" data-cl="${esc(x.id)}" aria-label="${x.done ? 'Mark not done' : 'Mark done'}">${x.done ? ic('check') : ''}</button><div class="grow"><div class="t reg">${esc(x.title)}${link(x)}</div>${x.done && x.doneAt ? `<div class="m">Done ${fmtDate(localDay(x.doneAt))}</div>` : ''}</div><button class="icon-btn" data-rmcl="${esc(x.id)}" aria-label="Remove item" title="Remove">${ic('x')}</button></div>`).join('') || '<div class="empty">No items.</div>')
-        : `<div class="card-b"><p class="sub lead">Start from a reusable checklist, then add or remove items for this property. Items tied to a contract deadline show that deadline's status from the Contract Timeline below.</p><div class="btn-row">${Object.keys(CHECKLISTS).map((k) => `<button class="btn ${k === guessList(d) ? 'primary' : ''}" data-startcl="${esc(k)}">${esc(k)}</button>`).join('')}</div></div>`}</div>`;
+      <div class="card"><div class="card-h"><h2>Checklist</h2>${cl ? `<span class="sub">${done} of ${clN} done</span>` : ''}<div class="spacer"></div>${cl ? `<button class="btn sm" data-addcl>${ic('plus')} Add item</button>` : ''}</div>
+        ${cl ? (cl.map((x) => { const st = clState(x); const meta = clMeta(d, x); return `<div class="row cl ${st === 'done' || st === 'na' ? 'done' : ''}" data-editcl="${esc(x.id)}"><button class="check ${st === 'done' ? 'on' : ''}" data-cl="${esc(x.id)}" aria-label="${st === 'done' ? 'Mark not done' : 'Mark done'}">${st === 'done' ? ic('check') : ''}</button><div class="grow"><div class="t reg">${esc(x.title)}${st === 'waiting' ? ' <span class="badge gold">Waiting</span>' : ''}${link(x)}</div>${meta ? `<div class="m cl-m">${meta}</div>` : ''}</div><button class="icon-btn" data-editcl="${esc(x.id)}" aria-label="Edit item" title="Edit">${ic('edit')}</button></div>`; }).join('') || '<div class="empty">No items.</div>')
+        : `<div class="card-b"><p class="sub lead">Start from a reusable checklist, then change it for this property. Each item can carry who is responsible, a status, a document and a note. Items tied to a contract deadline show that deadline's status and source from the Contract Timeline below. Edit the lists themselves in Settings.</p><div class="btn-row">${Object.keys(checklists()).map((k) => `<button class="btn ${k === guessList(d) ? 'primary' : ''}" data-startcl="${esc(k)}">${esc(k)}</button>`).join('')}</div></div>`}</div>`;
   }
   function wireDealExtras(d) {
     const v = view(); const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(b); });
-    on('[data-startcl]', (b) => { d.checklist = CHECKLISTS[b.dataset.startcl].map(([title, key]) => ({ id: uid(), title, key: key || '', done: false })); save(); render(); });
-    on('[data-cl]', (b) => { const x = d.checklist.find((y) => y.id === b.dataset.cl); x.done = !x.done; x.doneAt = x.done ? new Date().toISOString() : ''; save(); render(); });
-    on('[data-rmcl]', (b) => { d.checklist = d.checklist.filter((y) => y.id !== b.dataset.rmcl); save(); render(); });
-    on('[data-addcl]', () => ask('Add a checklist item:', { input: true, ok: 'Add', placeholder: 'For example: Order survey' }).then((t) => { if (t) { d.checklist.push({ id: uid(), title: t, key: '', done: false }); save(); render(); } }));
+    on('[data-startcl]', (b) => { d.checklist = (checklists()[b.dataset.startcl] || []).map(([title, key]) => ({ id: uid(), title, key: key || '', done: false, status: 'open' })); save(); render(); });
+    on('[data-cl]', (b) => { const x = d.checklist.find((y) => y.id === b.dataset.cl); setCl(x, clState(x) === 'done' ? 'open' : 'done'); save(); render(); });
+    on('[data-addcl]', () => ask('Add a checklist item:', { input: true, ok: 'Add', placeholder: 'For example: Order survey' }).then((t) => { if (t) { d.checklist.push({ id: uid(), title: t, key: clKey(t, ''), done: false, status: 'open' }); save(); render(); } }));
+    on('[data-dealprop]', () => dealPropFlow(d));
+    on('[data-editcl]', (b) => { const x = d.checklist.find((y) => y.id === b.dataset.editcl); if (x) editChecklistItem(d, x); });
     on('[data-rmdp]', (b) => { d.people = (d.people || []).filter((x) => x.personId !== b.dataset.rmdp); save(); render(); });
     on('[data-adddp]', () => {
       const have = new Set(dealPeople(d).map((x) => x.p.id)); const others = S.people.filter((o) => !have.has(o.id) && o.stage !== 'Trash').sort((a, b) => fullName(a).localeCompare(fullName(b)));
@@ -2053,6 +2070,327 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
         body: `<div class="form-grid"><div class="f full"><label>Person</label><select name="pid">${opts(others.map((o) => ({ value: o.id, label: fullName(o) })), sug || '')}</select></div><div class="f full"><label>Role</label><select name="role">${opts(ROLES, /sell/i.test(d.type || '') ? 'Co-seller' : 'Co-buyer')}</select></div></div>`,
         onSubmit(f) { if (!person(f.pid)) return false; if (!d.personId) d.personId = f.pid; else d.people = (d.people || []).concat([{ personId: f.pid, role: f.role }]); save(); render(); } });
     });
+  }
+
+  // ---------- properties ----------
+  const PROP_KINDS = ['Cabin / STR', 'Single family', 'Land / lot', 'Condo', 'Multi-family', 'Commercial', 'Other'];
+  const PROP_ROLES = ['Owner', 'Past owner', 'Buyer', 'Asked about it', 'Tenant or manager', 'Neighbor', 'Other'];
+  const ABBR = { road: 'rd', street: 'st', lane: 'ln', drive: 'dr', avenue: 'ave', court: 'ct', circle: 'cir', highway: 'hwy', boulevard: 'blvd', trail: 'trl', place: 'pl', parkway: 'pkwy', north: 'n', south: 's', east: 'e', west: 'w', mountain: 'mtn', hollow: 'holw', way: 'way' };
+  const addrKey = (a) => String(a || '').toLowerCase().split(',')[0].replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).map((w) => ABBR[w] || w).join(' ');
+  const parcelKey = (a) => String(a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const prop = (id) => S.properties.find((x) => x.id === id);
+  function findProperty(address, parcel, notId) {
+    const ak = addrKey(address); const pk = parcelKey(parcel);
+    return S.properties.find((x) => x.id !== notId && ((pk && parcelKey(x.parcel) === pk) || (ak && /\d/.test(ak) && addrKey(x.address) === ak))) || null;
+  }
+  const propLabel = (x) => x.address || (x.parcel ? 'Parcel ' + x.parcel : 'Property');
+  const propDeals = (x) => S.deals.filter((d) => d.propertyId === x.id);
+  function propPeople(x) {
+    const out = []; const seen = new Set();
+    (x.people || []).forEach((l) => { const p = person(l.personId); if (p && !seen.has(p.id)) { seen.add(p.id); out.push({ p, role: l.role, direct: true }); } });
+    propDeals(x).forEach((d) => dealPeople(d).forEach(({ p, role }) => { if (!seen.has(p.id)) { seen.add(p.id); out.push({ p, role: `${role === 'Primary contact' ? (d.type || 'Deal') : role} on ${d.name}` }); } }));
+    return out;
+  }
+  const propsOf = (pid) => S.properties.filter((x) => propPeople(x).some((l) => l.p.id === pid));
+  const owners = (x) => (x.people || []).filter((l) => l.role === 'Owner').map((l) => person(l.personId)).filter(Boolean);
+  function linkPersonToProp(x, pid, role) { x.people = (x.people || []).filter((l) => l.personId !== pid).concat([{ personId: pid, role }]); }
+  function editProperty(x, defaults, after) {
+    const isNew = !x; x = x || Object.assign({ id: uid(), address: '', city: '', county: '', parcel: '', kind: PROP_KINDS[0], status: '', mls: '', beds: '', baths: '', acres: '', septic: '', permits: '', utilities: '', access: '', link: '', people: [], notes: [], created: new Date().toISOString() }, defaults || {});
+    const f = (name, label, ph, full, extra) => `<div class="f ${full ? 'full' : ''}"><label>${label}</label><input name="${name}" value="${esc(x[name])}" placeholder="${esc(ph || '')}" autocomplete="off" ${extra || ''}></div>`;
+    modal({ title: isNew ? 'New property' : 'Edit property', wide: true,
+      body: `<div class="form-grid">${f('address', 'Street address', '123 Ridge View Ln', true)}${f('city', 'City', 'Sevierville')}${f('county', 'County', 'Sevier')}
+        ${f('parcel', 'Parcel or map number', '')}${f('mls', 'MLS number', '')}
+        <div class="f"><label>Type</label><select name="kind">${opts(PROP_KINDS, x.kind)}</select></div>${f('status', 'Status', 'For example: owner may sell, listed, sold 2024')}
+        ${f('beds', 'Bedrooms', '', false, 'inputmode="numeric"')}${f('baths', 'Bathrooms', '', false, 'inputmode="decimal"')}${f('acres', 'Acres', '', false, 'inputmode="decimal"')}${f('link', 'Link (listing, Dotloop or county record)', 'https://', false, 'inputmode="url"')}
+        <div class="f full"><label>Septic and well</label><textarea name="septic" class="short" placeholder="Permit number, bedrooms permitted, soil test, pump date">${esc(x.septic)}</textarea></div>
+        <div class="f full"><label>Permits and short-term rental</label><textarea name="permits" class="short" placeholder="STR permit, zoning, HOA rules, building permits">${esc(x.permits)}</textarea></div>
+        <div class="f"><label>Utilities</label><textarea name="utilities" class="short" placeholder="Power, water, internet">${esc(x.utilities)}</textarea></div>
+        <div class="f"><label>Access and survey</label><textarea name="access" class="short" placeholder="Road, easements, survey on file">${esc(x.access)}</textarea></div></div>`,
+      danger: isNew ? null : { label: 'Delete', onClick: () => { ask(`Delete the record for ${propLabel(x)}? Deals and people stay; only this property record and its notes are removed.`, { ok: 'Delete', danger: true }).then((ok) => { if (!ok) return; S.properties = S.properties.filter((y) => y.id !== x.id); S.deals.forEach((d) => { if (d.propertyId === x.id) delete d.propertyId; }); save(); go('properties'); toast('Property deleted'); }); } },
+      onSubmit(d) {
+        if (!d.address.trim() && !d.parcel.trim()) { toast('Enter an address or a parcel number'); return false; }
+        const dup = findProperty(d.address, d.parcel, x.id);
+        const apply = () => { ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access'].forEach((k) => { x[k] = String(d[k] || '').trim(); }); x.link = /^https:\/\//i.test(d.link.trim()) ? d.link.trim() : ''; if (isNew) S.properties.push(x); save(); if (after) after(x); else go('property-' + x.id); toast(isNew ? 'Property added' : 'Property saved'); };
+        if (dup) { setTimeout(() => ask(`You already have a record for ${propLabel(dup)}${owners(dup).length ? ` (owner: ${owners(dup).map(fullName).join(', ')})` : ''}.`, { choices: [{ label: 'Open the existing record', value: 'open' }, { label: isNew ? 'Add a second record anyway' : 'Save anyway', value: 'add' }] }).then((c) => { if (c === 'open') { if (after) after(dup); else go('property-' + dup.id); } else if (c === 'add') apply(); }), 0); return; }
+        apply();
+      } });
+  }
+  function pickProperty(title, onPick, guess) {
+    const list = S.properties.slice().sort((a, b) => propLabel(a).localeCompare(propLabel(b)));
+    modal({ title, submit: 'Link',
+      body: `<div class="form-grid"><div class="f full"><label>Property</label><select name="pid">${opts(list.map((x) => ({ value: x.id, label: propLabel(x) + (x.city ? ', ' + x.city : '') })), guess ? guess.id : '', list.length ? 'Choose a property' : 'No properties yet')}</select></div></div><button type="button" class="btn sm" id="newProp">${ic('plus')} New property</button>`,
+      onOpen(form) { $('#newProp', form).onclick = () => { $('[data-close]', form).click(); editProperty(null, {}, onPick); }; },
+      onSubmit(f) { const x = prop(f.pid); if (!x) { toast('Choose a property, or add a new one'); return false; } onPick(x); } });
+  }
+  let propQ = '';
+  function renderProperties() {
+    const ql = propQ.trim().toLowerCase();
+    const list = S.properties.filter((x) => !ql || [x.address, x.city, x.county, x.parcel, x.mls, x.kind, x.status].concat(propPeople(x).map((l) => fullName(l.p))).join(' ').toLowerCase().includes(ql)).sort((a, b) => propLabel(a).localeCompare(propLabel(b)));
+    view().innerHTML = `<div class="view-head"><div><h1>Properties</h1><div class="sub">Cabins, land, homes and listings, with their owners, deals and history</div></div><div class="spacer"></div><button class="btn primary" id="addProp">${ic('plus')} Property</button></div>
+      <div class="card"><div class="card-b tight"><input type="search" id="propQ" value="${esc(propQ)}" placeholder="Search address, parcel, owner or MLS number" aria-label="Search properties" autocomplete="off"></div>
+      ${list.length ? list.map((x) => { const ow = owners(x); const dn = propDeals(x).length; return `<div class="row" data-prop="${esc(x.id)}"><span class="ev-ico note">${ic('pin')}</span><div class="grow"><div class="t">${esc(propLabel(x))}${x.city ? `<span class="sub">, ${esc(x.city)}</span>` : ''}</div><div class="m">${esc([x.kind, x.status, ow.length ? 'Owner: ' + ow.map(fullName).join(', ') : '', dn ? `${dn} deal${dn === 1 ? '' : 's'}` : '', x.parcel ? 'Parcel ' + x.parcel : ''].filter(Boolean).join(' · '))}</div></div></div>`; }).join('')
+        : `<div class="empty">${S.properties.length ? 'No property matches that search.' : 'No properties yet. Add one, or link a property from a deal or a person.'}</div>`}</div>`;
+    const q = $('#propQ'); q.oninput = () => { propQ = q.value; const pos = q.selectionStart; renderProperties(); const n = $('#propQ'); n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { /* not supported for search inputs everywhere */ } };
+    $('#addProp').onclick = () => editProperty(null);
+  }
+  function renderProperty(id) {
+    const x = prop(id);
+    if (!x) { view().innerHTML = `<div class="card empty">This property isn't in your CRM. <a href="#properties">Back to Properties</a></div>`; return; }
+    const ppl = propPeople(x); const deals = propDeals(x).sort((a, b) => String(b.closeDate || '').localeCompare(String(a.closeDate || '')));
+    const notes = (x.notes || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+    const fact = (label, val) => (val ? `<div class="fact"><div class="k">${label}</div><div class="v">${esc(val)}</div></div>` : '');
+    const block = (label, val) => (val ? `<div class="fact full"><div class="k">${label}</div><div class="v pre">${esc(val)}</div></div>` : '');
+    const facts = fact('Parcel', x.parcel) + fact('County', x.county) + fact('MLS number', x.mls) + fact('Bedrooms', x.beds) + fact('Bathrooms', x.baths) + fact('Acres', x.acres) + block('Septic and well', x.septic) + block('Permits and short-term rental', x.permits) + block('Utilities', x.utilities) + block('Access and survey', x.access);
+    view().innerHTML = `<div class="crumbs"><a href="#properties">${ic('left')} Properties</a></div>
+      <div class="card deal-head"><div class="grow"><h1>${esc(propLabel(x))}</h1><div class="sub"><span class="badge">${esc(x.kind || 'Property')}</span> ${esc([x.city, x.status].filter(Boolean).join(' · '))}${x.link ? ` · <a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Open link</a>` : ''}</div></div><button class="btn" id="editProp">${ic('edit')} Edit</button></div>
+      <div class="grid g-2">
+        <div class="card"><div class="card-h"><h2>Details</h2></div>${facts ? `<div class="card-b facts">${facts}</div>` : '<div class="empty">No details yet. Use Edit to add the parcel, septic, permits, utilities and access.</div>'}</div>
+        <div class="card"><div class="card-h"><h2>People</h2><div class="spacer"></div><button class="btn sm" id="addPP">${ic('plus')} Link person</button></div>
+          ${ppl.length ? ppl.map(({ p, role, direct }) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${esc(role)}</div></div>${contactBtns(p)}${direct ? `<button class="icon-btn" data-rmpp="${esc(p.id)}" aria-label="Unlink" title="Unlink">${ic('x')}</button>` : ''}</div>`).join('') : '<div class="empty">No one linked. Link the owner, a buyer, or anyone who asked about it.</div>'}</div>
+        <div class="card"><div class="card-h"><h2>Deals and history</h2><div class="spacer"></div><button class="btn sm" id="addPD">${ic('plus')} Deal</button></div>
+          ${deals.length ? deals.map((d) => `<div class="row" data-godeal="${esc(d.id)}"><div class="grow"><div class="t">${esc(d.name)}</div><div class="m">${esc([d.type, d.stage, d.price ? money(d.price) : '', d.closeDate ? (d.stage === 'Closed' ? 'closed ' : 'closing ') + fmtDate(d.closeDate) : ''].filter(Boolean).join(' · '))}</div></div></div>`).join('') : '<div class="empty">No deals linked to this property.</div>'}</div>
+        <div class="card"><div class="card-h"><h2>Notes</h2><span class="sub">${notes.length || 'None'}</span></div>
+          <div class="card-b tight"><textarea id="propNote" class="short" placeholder="Add a note: an inquiry, a drive-by, what the owner said"></textarea><div class="btn-row"><button class="btn primary sm" id="saveNote">Save note</button></div></div>
+          ${notes.map((n) => `<div class="row"><div class="grow"><div class="t reg pre">${esc(n.body)}</div><div class="m">${fmtDateTime(n.date)}</div></div><button class="icon-btn" data-rmnote="${esc(n.id)}" aria-label="Delete note" title="Delete note">${ic('x')}</button></div>`).join('')}</div>
+      </div>`;
+    const v = view(); const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(b); });
+    on('#editProp', () => editProperty(x));
+    on('#saveNote', () => { const t = $('#propNote', v).value.trim(); if (!t) { toast('Write a note first'); return; } x.notes = (x.notes || []).concat([{ id: uid(), date: new Date().toISOString(), body: t.slice(0, 4000) }]); save(); render(); toast('Note saved'); });
+    on('[data-rmnote]', (b) => { x.notes = (x.notes || []).filter((n) => n.id !== b.dataset.rmnote); save(); render(); });
+    on('[data-rmpp]', (b) => { x.people = (x.people || []).filter((l) => l.personId !== b.dataset.rmpp); save(); render(); });
+    on('#addPD', () => editDeal(null, { name: `${owners(x)[0] ? owners(x)[0].lastName || fullName(owners(x)[0]) : ''}: ${x.address}`.replace(/^: /, ''), propertyId: x.id, personId: owners(x)[0] ? owners(x)[0].id : '', type: /land/i.test(x.kind) ? 'Land' : /str/i.test(x.kind) ? 'Investment / STR' : S.settings.dealTypes[0] }));
+    on('#addPP', () => {
+      const have = new Set((x.people || []).map((l) => l.personId)); const others = S.people.filter((o) => !have.has(o.id) && o.stage !== 'Trash').sort((a, b) => fullName(a).localeCompare(fullName(b)));
+      if (!others.length) { notice('Add the person to your CRM first, then link them here.'); return; }
+      modal({ title: 'Link a person to this property', submit: 'Link', body: `<div class="form-grid"><div class="f full"><label>Person</label><select name="pid">${opts(others.map((o) => ({ value: o.id, label: fullName(o) })), '')}</select></div><div class="f full"><label>Connection</label><select name="role">${opts(PROP_ROLES, owners(x).length ? 'Asked about it' : 'Owner')}</select></div></div>`,
+        onSubmit(f) { if (!person(f.pid)) return false; linkPersonToProp(x, f.pid, f.role); save(); render(); } });
+    });
+  }
+  function propsCard(p) {
+    const list = propsOf(p.id);
+    return `<div class="card"><div class="card-h"><h2>Properties</h2><div class="spacer"></div><button class="btn sm" data-linkprop>${ic('plus')} Link</button></div>
+      ${list.length ? list.map((x) => { const l = propPeople(x).find((y) => y.p.id === p.id); return `<div class="row" data-prop="${esc(x.id)}"><div class="grow"><div class="t">${esc(propLabel(x))}</div><div class="m">${esc(l ? l.role : '')}</div></div></div>`; }).join('') : '<div class="empty">No properties linked.</div>'}</div>`;
+  }
+  function linkPropFlow(p) {
+    pickProperty('Link a property to ' + fullName(p), (x) => {
+      ask(`How is ${fullName(p)} connected to ${propLabel(x)}?`, { choices: PROP_ROLES.slice(0, 5).map((r) => ({ label: r, value: r })) }).then((role) => { if (!role) return; linkPersonToProp(x, p.id, role); save(); render(); toast('Property linked'); });
+    }, findProperty(p.address, ''));
+  }
+  function dealPropLine(d) {
+    const x = d.propertyId ? prop(d.propertyId) : null;
+    return x ? ` · <a href="#property-${esc(x.id)}">${ic('pin')} ${esc(propLabel(x))}</a>` : ` · <button class="link" data-dealprop>Link a property</button>`;
+  }
+  function dealPropFlow(d) {
+    const addr = (d.name.split(':')[1] || '').trim();
+    pickProperty('Property for this deal', (x) => { d.propertyId = x.id; save(); go('deal-' + d.id); toast('Property linked'); }, findProperty(addr, ''));
+  }
+
+  // ---------- reminders delivered by Google Calendar ----------
+  const REM = { busy: false, timer: null, last: '' };
+  const eventId = (r) => { if (!r) return ''; if (typeof r === 'string') { const m = r.match(/"(?:id|eventId)"\s*:\s*"([^"]+)"/); return m ? m[1] : ''; } return String(r.id || r.eventId || (r.event && (r.event.id || r.event.eventId)) || ''); };
+  const plusMin = (stamp, n) => { const d = new Date(stamp.slice(0, 16) + ':00'); d.setMinutes(d.getMinutes() + n); return `${dateStr(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`; };
+  function reminderInput(d, it) {
+    const due = it.confirmedDue; const time = due.slice(11, 16) || '23:59'; const start = (time > '08:30' ? due.slice(0, 10) + 'T08:00' : due.slice(0, 16)) + ':00';
+    const doc = ctDoc(d.ct, it.docId);
+    return { summary: `DEADLINE ${fmtDue(due, d.ct.tz)}: ${it.name} · ${d.name}`.slice(0, 250), startTime: start, endTime: plusMin(start, 15), timeZone: d.ct.tz, availability: 'AVAILABILITY_FREE',
+      description: [`Due ${fmtDue(due, d.ct.tz)}.`, it.owes ? `${it.owes} owes it.` : '', [doc ? doc.name : '', it.section || ''].filter(Boolean).join(', '), 'From Mendoza CRM. You confirmed this date; check it against the signed contract in Dotloop.'].filter(Boolean).join('\n'),
+      overrideReminders: [{ method: 'email', minutes: 4320 }, { method: 'email', minutes: 1440 }, { method: 'popup', minutes: 1440 }, { method: 'popup', minutes: 0 }] };
+  }
+  function reminderJobs() {
+    const jobs = [];
+    S.deals.forEach((d) => { if (!d.ct || !Array.isArray(d.ct.items) || d.ct.example || d.sample) return; d.ct.items.forEach((it) => {
+      const live = it.status === 'confirmed' && it.confirmedDue && it.confirmedDue >= D.nowIn(d.ct.tz); const g = it.gcal;
+      if (live && !g) jobs.push({ d, it, op: 'create' });
+      else if (live && g && g.due !== it.confirmedDue && !g.unsure) jobs.push({ d, it, op: g.id ? 'move' : 'create', stale: !g.id });
+      else if (g && g.id && !g.closed && (it.status === 'done' || it.status === 'waived' || it.status === 'proposed')) jobs.push({ d, it, op: 'close' });
+    }); });
+    return jobs;
+  }
+  const remindersOn = () => !!S.settings.calReminders && has.calendar;
+  function runReminders(manual) {
+    if (REM.busy || !has.calendar || (!manual && (!S.settings.calReminders || !ST.ready || (REM.cool && Date.now() - REM.cool < 10 * 60000)))) return Promise.resolve(0);
+    const jobs = reminderJobs().slice(0, 25); if (!jobs.length) { if (manual) toast('Google Calendar already has every confirmed deadline'); return Promise.resolve(0); }
+    REM.busy = true; let ok = 0; let fail = ''; const stale = [];
+    const step = (i) => {
+      if (i >= jobs.length || fail) return Promise.resolve();
+      const { d, it, op } = jobs[i]; let call;
+      if (op === 'create') { if (jobs[i].stale) stale.push(it.name); it.gcal = { id: '', due: it.confirmedDue, at: nowStamp() }; save(); call = CRM.tool('Google Calendar', 'create_event', reminderInput(d, it)).then((r) => { it.gcal.id = eventId(r); }); }
+      else if (op === 'move') { const inp = reminderInput(d, it); call = CRM.tool('Google Calendar', 'update_event', { eventId: it.gcal.id, summary: inp.summary, description: inp.description, startTime: inp.startTime, endTime: inp.endTime, timeZone: inp.timeZone, overrideReminders: inp.overrideReminders }).then(() => { it.gcal.due = it.confirmedDue; itHist(it, 'Google Calendar reminder moved to the new date'); }); }
+      else call = CRM.tool('Google Calendar', 'update_event', { eventId: it.gcal.id, summary: `${it.status === 'done' ? 'Done' : it.status === 'waived' ? 'Waived' : 'Not confirmed'}: ${it.name} · ${d.name}`.slice(0, 250), useDefaultReminders: false, overrideReminders: [] }).then(() => { it.gcal.closed = true; });
+      return call.then(() => { ok++; save(); return step(i + 1); }, (e) => {
+        if (op === 'create') { if (CRM.uncertain(e)) { it.gcal.unsure = true; } else delete it.gcal; }
+        REM.cool = Date.now();
+        fail = CRM.uncertain(e) ? 'Google Calendar did not confirm one reminder. Check your calendar before trying again.' : CRM.toolError(e, 'Google Calendar'); save();
+      });
+    };
+    return step(0).then(() => {
+      REM.busy = false; softRender();
+      if (ok) toast(`${ok} deadline reminder${ok === 1 ? '' : 's'} updated in Google Calendar`);
+      if (stale.length) notice(`A new calendar reminder was made for: ${stale.join(', ')}.\n\nThe earlier reminder for the old date could not be moved. Delete it in Google Calendar.`);
+      if (fail && (manual || fail !== REM.last)) { REM.last = fail; notice('Deadline reminders: ' + fail); }
+      return ok;
+    });
+  }
+  function remindersSoon() { if (!remindersOn() || (REM.cool && Date.now() - REM.cool < 10 * 60000)) return; clearTimeout(REM.timer); REM.timer = setTimeout(() => runReminders(false), 2500); }
+  function reminderStatus() {
+    let on = 0, need = 0, unsure = 0;
+    S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items) && !d.ct.example) d.ct.items.forEach((it) => { if (it.gcal && it.gcal.unsure) unsure++; else if (it.status === 'confirmed' && it.gcal && it.gcal.due === it.confirmedDue) on++; }); });
+    need = reminderJobs().length;
+    return { on, need, unsure };
+  }
+  function dailyNudge() {
+    modal({ title: 'Daily follow-up reminder', submit: 'Add to Google Calendar',
+      body: `<p class="sub lead">Adds one repeating event to your Google Calendar that alerts your phone to open the CRM and work your follow-ups. It cannot list the tasks themselves. To stop it, delete the event in Google Calendar.</p>
+        <div class="form-grid"><div class="f"><label>Time</label><input type="time" name="time" value="08:00"></div><div class="f"><label>Days</label><select name="days">${opts([{ value: 'MO,TU,WE,TH,FR', label: 'Weekdays' }, { value: 'MO,TU,WE,TH,FR,SA', label: 'Monday to Saturday' }, { value: 'MO,TU,WE,TH,FR,SA,SU', label: 'Every day' }], 'MO,TU,WE,TH,FR,SA')}</select></div></div>`,
+      onSubmit(f) {
+        const start = `${todayStr()}T${f.time || '08:00'}:00`;
+        CRM.tool('Google Calendar', 'create_event', { summary: 'Open Mendoza CRM: follow-ups and deadlines', startTime: start, endTime: plusMin(start, 15), availability: 'AVAILABILITY_FREE', recurrenceData: [`RRULE:FREQ=WEEKLY;BYDAY=${f.days}`], overrideReminders: [{ method: 'popup', minutes: 0 }], description: 'Daily reminder from Mendoza CRM. Open the CRM and work Home from the top: new leads, tasks due, deals needing attention.' })
+          .then(() => { S.settings.dailyNudge = todayStr(); save(); render(); toast('Daily reminder added to Google Calendar'); }, (e) => notice(CRM.uncertain(e) ? 'Google Calendar did not confirm. Check your calendar before adding it again.' : CRM.toolError(e, 'Google Calendar')));
+      } });
+  }
+  // A strip on every page while a confirmed deadline is overdue or close.
+  function urgent() {
+    const out = { overdue: [], soon: [] };
+    S.deals.forEach((d) => { if (!d.ct || !Array.isArray(d.ct.items)) return; const now = D.nowIn(d.ct.tz); const lim = plusMin(now, 48 * 60).slice(0, 16);
+      d.ct.items.forEach((it) => { if (it.status !== 'confirmed' || !it.confirmedDue) return; if (it.confirmedDue < now) out.overdue.push({ d, it }); else if (it.confirmedDue <= lim) out.soon.push({ d, it }); }); });
+    return out;
+  }
+  function alertBar() {
+    let el = $('#alertbar'); if (!el) { el = document.createElement('div'); el.id = 'alertbar'; el.setAttribute('role', 'status'); $('#banner').after(el); }
+    const u = urgent(); const first = u.overdue[0] || u.soon[0];
+    if (!first) { el.className = 'alertbar hidden'; el.innerHTML = ''; return; }
+    const parts = []; if (u.overdue.length) parts.push(`${u.overdue.length} contract deadline${u.overdue.length === 1 ? '' : 's'} overdue`); if (u.soon.length) parts.push(`${u.soon.length} due within 48 hours`);
+    el.className = 'alertbar' + (u.overdue.length ? ' red' : '');
+    el.innerHTML = `<span class="grow"><b>${esc(parts.join(' · '))}</b> <span class="ab-next">${esc(first.it.name)}, ${esc(first.d.name)}: ${esc(fmtDue(first.it.confirmedDue, first.d.ct.tz))}</span></span><button class="btn sm" data-godeal="${esc(first.d.id)}">Open</button>`;
+    $('button', el).onclick = () => go('deal-' + first.d.id);
+  }
+
+  // ---------- keeping the timeline current ----------
+  const AUTO = { last: 0, call: null };
+  function autoGmail() {
+    if (!has.gmail || !S.settings.autoGmail || GS.busy || dialogOpen() || Date.now() - AUTO.last < 20 * 60000) return;
+    const pool = S.people.filter((p) => openStage(p) && p.emails.length).sort((a, b) => lastActivity(b).localeCompare(lastActivity(a))).slice(0, 30);
+    if (!pool.length) return; AUTO.last = Date.now(); GS.busy = true;
+    const byMail = new Map(); pool.forEach((p) => p.emails.forEach((e) => byMail.set(normEmail(e), p)));
+    const q = `newer_than:7d {${pool.map((p) => p.emails.map((e) => `from:${e} to:${e}`).join(' ')).join(' ')}}`;
+    CRM.tool('Gmail', 'search_threads', { query: q, pageSize: 50, view: 'THREAD_VIEW_MINIMAL' }).then((r) => {
+      GS.busy = false; let added = 0; const touched = new Set();
+      flatMsgs(r).forEach((m) => { const p = byMail.get(normEmail(m.sender)) || (Array.isArray(m.toRecipients) ? m.toRecipients.map((x) => byMail.get(normEmail(x))).find(Boolean) : null) || (pool.length === 1 ? pool[0] : null); if (p && logMail(p, m)) { added++; touched.add(p); } });
+      const replied = afterMail([...touched]); S.settings.gmailChecked = new Date().toISOString();
+      if (added) { save(); softRender(); toast(`Gmail: ${added} email${added === 1 ? '' : 's'} added to timelines${replied.length ? `. Reply needed: <b>${esc(replied.slice(0, 3).join(', '))}</b>` : ''}`); }
+    }, () => { GS.busy = false; });
+  }
+  function callOutcome(p) {
+    ask(`How did the call with ${fullName(p)} go?`, { choices: [{ label: 'Talked', value: 'Talked' }, { label: 'Left voicemail', value: 'Left Voicemail' }, { label: 'No answer', value: 'No Answer' }, { label: 'Did not call', value: '' }] }).then((outcome) => {
+      if (!outcome) return;
+      logEvent(p.id, 'call', '', { outcome });
+      const stopped = outcome === 'Talked' ? heardFrom(p, 'talked') : [];
+      save(); softRender(); toast(stopped.length ? `Call logged. Stopped <b>${esc(stopped.join(', '))}</b> because you talked` : 'Call logged. Add notes on their page');
+      if (outcome !== 'Talked') maybeFollowUp(p);
+    });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') { if (AUTO.call) AUTO.call.left = true; return; }
+    const c = AUTO.call;
+    if (c && c.left && Date.now() - c.at < 2 * 3600000) { AUTO.call = null; const p = person(c.pid); if (p && !dialogOpen() && !S.events.some((e) => e.personId === p.id && e.type === 'call' && new Date(e.date).getTime() > c.at)) callOutcome(p); }
+    setTimeout(autoGmail, 1500);
+  });
+
+  // ---------- checklists you can edit ----------
+  const CL_WHO = ['Me', 'Buyer', 'Seller', 'Lender', 'Title or closing', 'Other agent', 'Inspector', 'Surveyor', 'Other'];
+  const CL_STATUS = [{ value: 'open', label: 'To do' }, { value: 'waiting', label: 'Waiting on someone' }, { value: 'done', label: 'Done' }, { value: 'na', label: 'Does not apply' }];
+  const CL_KEYS = [[/earnest/i, 'earnest'], [/final (inspection|walk)/i, 'finalinsp'], [/resolution|repair (list|request)/i, 'resolution'], [/inspection/i, 'inspection'], [/apprais/i, 'appraisal'], [/loan|financ/i, 'financing'], [/feasib/i, 'feasibility'], [/septic|soil/i, 'septic'], [/building permit/i, 'permit'], [/well test/i, 'well'], [/possession|keys/i, 'possession'], [/^closing|closing$/i, 'closing']];
+  function clKey(title, name) { const def = (CHECKLISTS[name] || []).find((x) => x[0] === title); if (def) return def[1] || ''; const hit = CL_KEYS.find(([re]) => re.test(title)); return hit ? hit[1] : ''; }
+  function checklists() { const mine = S.settings.checklists && typeof S.settings.checklists === 'object' ? S.settings.checklists : {}; const out = {}; Object.keys(CHECKLISTS).forEach((k) => { out[k] = CHECKLISTS[k]; }); Object.keys(mine).forEach((k) => { if (Array.isArray(mine[k])) out[k] = mine[k].map((t) => [String(t), clKey(String(t), k)]); else if (mine[k] === false) delete out[k]; }); return out; }
+  const clState = (x) => x.status || (x.done ? 'done' : 'open');
+  function setCl(x, st) { x.status = st; x.done = st === 'done'; x.doneAt = st === 'done' ? (x.doneAt || new Date().toISOString()) : ''; }
+  function editChecklistItem(d, x) {
+    const it = x.key && d.ct && Array.isArray(d.ct.items) ? d.ct.items.find((y) => y.key === x.key) : null;
+    modal({ title: 'Checklist item',
+      body: `<div class="form-grid"><div class="f full"><label>Item</label><input name="title" value="${esc(x.title)}" autocomplete="off"></div>
+        <div class="f"><label>Who is responsible</label><select name="who">${opts(CL_WHO, x.who || '', 'Not set')}</select></div><div class="f"><label>Status</label><select name="status">${opts(CL_STATUS, clState(x))}</select></div>
+        ${it ? `<div class="f full"><div class="hint">The date for this item comes from the Contract Timeline deadline "${esc(it.name)}". Change it there so the calculation and its source stay together.</div></div>` : `<div class="f"><label>Your target date</label><input type="date" name="due" value="${esc(x.due || '')}"><div class="hint">A date you set yourself, not a contract deadline.</div></div>`}
+        <div class="f ${it ? 'full' : ''}"><label>Document</label><input name="doc" value="${esc(x.doc || '')}" placeholder="Name in Dotloop, or an https link" autocomplete="off"></div>
+        <div class="f full"><label>Note</label><textarea name="note" class="short">${esc(x.note || '')}</textarea></div></div>`,
+      danger: { label: 'Remove', onClick: () => { d.checklist = d.checklist.filter((y) => y.id !== x.id); save(); render(); } },
+      onSubmit(f) { if (!f.title.trim()) { toast('Give the item a name'); return false; } x.title = f.title.trim(); x.who = f.who; x.doc = f.doc.trim(); x.note = f.note.trim(); if (f.due !== undefined) x.due = f.due; setCl(x, f.status); save(); render(); } });
+  }
+  function clMeta(d, x) {
+    const st = clState(x); const bits = [];
+    if (x.who) bits.push(st === 'waiting' ? `Waiting on ${x.who === 'Me' ? 'me' : x.who.toLowerCase()}` : x.who);
+    else if (st === 'waiting') bits.push('Waiting on someone');
+    if (st === 'na') bits.push('Does not apply');
+    if (st === 'done' && x.doneAt) bits.push('Done ' + fmtDate(localDay(x.doneAt)));
+    if (x.due && st !== 'done' && st !== 'na') bits.push('Target ' + fmtDate(x.due));
+    const it = x.key && d.ct && Array.isArray(d.ct.items) ? d.ct.items.find((y) => y.key === x.key) : null;
+    if (it) { const doc = ctDoc(d.ct, it.docId); const src = [doc ? doc.name : '', it.section || ''].filter(Boolean).join(', '); bits.push(src ? 'Source: ' + src : 'No source recorded yet'); if (it.status === 'proposed') bits.push('calculated date, check it against the signed contract'); }
+    let html = esc(bits.join(' · '));
+    if (x.doc) html += (html ? ' · ' : '') + (/^https:\/\//i.test(x.doc) ? `<a href="${esc(x.doc)}" target="_blank" rel="noopener noreferrer">Document</a>` : 'Doc: ' + esc(x.doc));
+    if (x.note) html += (html ? ' · ' : '') + esc(x.note.slice(0, 120));
+    return html;
+  }
+  function checklistAttention(out) {
+    const t = todayStr();
+    S.deals.forEach((d) => { if (!Array.isArray(d.checklist) || d.stage === 'Closed') return; d.checklist.forEach((x) => {
+      const st = clState(x); if (st === 'done' || st === 'na') return;
+      if (st === 'waiting') out.waiting.push({ d, title: x.title, text: 'Waiting on ' + (x.who && x.who !== 'Me' ? x.who.toLowerCase() : 'someone') });
+      const linked = x.key && d.ct && Array.isArray(d.ct.items) && d.ct.items.some((y) => y.key === x.key);
+      if (x.due && !linked) { const row = { d, title: x.title, text: 'Your target date', dueText: fmtDate(x.due), due: x.due + 'T23:59' }; if (x.due < t) out.overdue.push(row); else if (x.due === t) out.today.push(row); else if (x.due <= addDays(t, 7)) out.week.push(row); }
+    }); });
+  }
+  function editChecklistTemplate(name) {
+    const all = checklists(); const isNew = !name; const items = isNew ? [] : all[name] || [];
+    modal({ title: isNew ? 'New checklist' : `Edit the ${name} checklist`, wide: true,
+      body: `<div class="form-grid">${isNew ? '<div class="f full"><label>Name</label><input name="name" placeholder="For example: New construction" autocomplete="off"></div>' : ''}
+        <div class="f full"><label>Milestones, one per line</label><textarea name="items" class="list tall">${esc(items.map((x) => x[0]).join('\n'))}</textarea><div class="hint">Lines about earnest money, inspection, resolution, appraisal, financing, closing and possession link themselves to the matching Contract Timeline deadline. Changes apply to checklists you start from now on, not to deals already under way.</div></div></div>`,
+      danger: isNew ? null : { label: CHECKLISTS[name] ? 'Reset to the built-in list' : 'Delete checklist', onClick: () => { const m = Object.assign({}, S.settings.checklists || {}); delete m[name]; S.settings.checklists = m; save(); render(); toast(CHECKLISTS[name] ? 'Reset' : 'Checklist deleted'); } },
+      onSubmit(f) { const nm = isNew ? (f.name || '').trim() : name; const lines = [...new Set(f.items.split('\n').map((l) => l.trim()).filter(Boolean))]; if (!nm) { toast('Give the checklist a name'); return false; } if (!lines.length) { toast('Add at least one milestone'); return false; } if (isNew && all[nm]) { toast('A checklist with that name exists'); return false; } S.settings.checklists = Object.assign({}, S.settings.checklists || {}, { [nm]: lines.slice(0, 60) }); save(); render(); toast('Checklist saved'); } });
+  }
+
+  // ---------- storage check ----------
+  function syncCheck(btn) {
+    const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Checking';
+    CRM.cloudCheck().then((r) => {
+      btn.disabled = false; btn.innerHTML = label;
+      if (!r.ok) { notice(r.reason); return; }
+      const names = { people: 'People', tasks: 'Tasks', appts: 'Appointments', deals: 'Deals', properties: 'Properties', plans: 'Action plans', templates: 'Templates', smartLists: 'Saved lists' };
+      const lines = Object.keys(r.counts).map((k) => `${names[k] || k}: ${r.counts[k].cloud} in the cloud, ${r.counts[k].local} on this device${r.counts[k].cloud === r.counts[k].local ? '' : '  ← different'}`);
+      const same = Object.keys(r.counts).every((k) => r.counts[k].cloud === r.counts[k].local);
+      S.settings.syncChecked = new Date().toISOString(); save();
+      notice(`${same && !r.pending ? 'Everything on this device is saved in your private cloud storage.' : r.pending ? `${r.pending} change${r.pending === 1 ? ' is' : 's are'} still uploading. Run the check again in a moment.` : 'The counts differ. Wait a few seconds and run the check again. If they still differ, download a backup and tell Claude.'}\n\n${lines.join('\n')}\n\nThis was read from the cloud just now, not from this device's copy.`);
+    }, () => { btn.disabled = false; btn.innerHTML = label; notice('The cloud did not answer. Your changes are kept on this device and upload when it reconnects.'); });
+  }
+
+  function setupExtras() {
+    const s = S.settings; const rs = reminderStatus(); const all = checklists();
+    const cal = has.calendar ? `<label class="tick"><input type="checkbox" id="calRem" ${s.calReminders ? 'checked' : ''}> <span><b>Put confirmed deadlines on my Google Calendar</b><br><span class="sub">Each confirmed contract deadline becomes a calendar event with an email 3 days before, an email and a phone alert 1 day before, and a phone alert the morning it is due. When you confirm a new date the event moves. Done and waived deadlines lose their alerts. Nobody else is invited or notified.</span></span></label>
+        <p class="sub">${rs.on} deadline${rs.on === 1 ? '' : 's'} on your calendar${rs.need ? ` · ${rs.need} waiting to be added or updated` : ''}${rs.unsure ? ` · ${rs.unsure} not confirmed by Google` : ''}.</p>
+        <div class="btn-row"><button class="btn" data-remnow>${ic('refresh')} Update Google Calendar now</button>${rs.unsure ? '<button class="btn" data-remretry>I checked my calendar. Try those again</button>' : ''}<button class="btn" data-nudge>${ic('clock')} ${s.dailyNudge ? 'Add another daily reminder' : 'Add a daily follow-up reminder'}</button></div>`
+      : `<p class="sub">Phone and email reminders are delivered through Google Calendar, which is available when you open the CRM from your Claude link with Google Calendar connected. In this copy, deadlines and tasks show on Home, in the red strip at the top of every page and on the Deals badge while the CRM is open.</p>`;
+    const gm = has.gmail ? `<label class="tick"><input type="checkbox" id="autoGm" ${s.autoGmail ? 'checked' : ''}> <span><b>Check Gmail by itself while the CRM is open</b><br><span class="sub">About every 20 minutes, and each time you come back to the CRM, it looks for sent and received email with your 30 most recent open contacts and adds it to their timelines. ${s.gmailChecked ? 'Last checked ' + esc(fmtDateTime(s.gmailChecked)) + '.' : 'Not run yet.'}</span></span></label>` : '';
+    return `<div class="card"><div class="card-h"><h2>Reminders and automatic checks</h2></div><div class="card-b">${cal}${gm}
+        <p class="sub">Calls and texts made on your phone cannot be read by the CRM. After you tap Call, it asks how the call went when you come back.</p></div></div>
+      <div class="card"><div class="card-h"><h2>Deal checklists</h2><span class="sub">Reusable milestones for each kind of deal</span><div class="spacer"></div><button class="btn sm" data-newclt>${ic('plus')} New checklist</button></div>
+        ${Object.keys(all).map((k) => `<div class="row" data-clt="${esc(k)}"><div class="grow"><div class="t">${esc(k)}</div><div class="m">${all[k].length} milestones${s.checklists && s.checklists[k] ? (CHECKLISTS[k] ? ' · edited' : ' · yours') : ''}</div></div><button class="btn sm" data-clt="${esc(k)}">${ic('edit')} Edit</button></div>`).join('')}</div>`;
+  }
+  function wireSetupExtras(v) {
+    const on = (q, fn) => $$(q, v).forEach((el) => { el.onclick = (e) => { e.stopPropagation(); fn(el); }; });
+    const cr = $('#calRem', v); if (cr) cr.onchange = () => { S.settings.calReminders = cr.checked; save(); if (cr.checked) runReminders(true).then(() => render()); else { toast('Deadline reminders off. Events already on your calendar stay there'); render(); } };
+    const ag = $('#autoGm', v); if (ag) ag.onchange = () => { S.settings.autoGmail = ag.checked; save(); if (ag.checked) { AUTO.last = 0; autoGmail(); } toast(ag.checked ? 'Gmail will be checked automatically' : 'Automatic Gmail checks off'); };
+    on('[data-remnow]', () => runReminders(true).then(() => render()));
+    on('[data-remretry]', () => { S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items)) d.ct.items.forEach((it) => { if (it.gcal && it.gcal.unsure) delete it.gcal; }); }); save(); runReminders(true).then(() => render()); });
+    on('[data-nudge]', dailyNudge);
+    on('[data-newclt]', () => editChecklistTemplate(''));
+    on('[data-clt]', (el) => editChecklistTemplate(el.dataset.clt));
+    on('[data-synccheck]', (el) => syncCheck(el));
+    on('[data-exportprops]', () => { const cols = ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access', 'link']; saveFile(`mendoza-crm-properties-${todayStr()}.csv`, [cols.concat(['owners', 'people', 'deals']).join(',')].concat(S.properties.map((x) => cols.map((k) => csvCell(x[k])).concat([csvCell(owners(x).map(fullName).join('; ')), csvCell(propPeople(x).map((l) => `${fullName(l.p)} (${l.role})`).join('; ')), csvCell(propDeals(x).map((d) => d.name).join('; '))]).join(','))).join('\n'), 'text/csv'); });
+  }
+  function homeNotices() {
+    const out = []; const real = S.people.filter((p) => !p.sample).length;
+    if (ST.mode === 'local' && real) out.push('<div class="notice warn">This copy saves only in this browser on this device. For real client data use your Claude link, which saves to private cloud storage and syncs across your devices.</div>');
+    if (has.calendar && !S.settings.calReminders && S.settings.calReminders !== false && reminderJobs().length) out.push('<div class="notice">Get phone and email reminders for your confirmed contract deadlines through Google Calendar. <button class="link" id="remOn">Turn on</button> <button class="link" id="remNo">Not now</button></div>');
+    setTimeout(() => { const a = $('#remOn'); if (a) a.onclick = () => { S.settings.calReminders = true; save(); runReminders(true).then(() => render()); }; const b = $('#remNo'); if (b) b.onclick = () => { S.settings.calReminders = false; save(); render(); }; }, 0);
+    return out.join('');
   }
 
   // ---------- search / jump box ----------
@@ -2065,6 +2403,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       if (!q) { box.classList.add('hidden'); return; }
       const ql = q.toLowerCase();
       items = S.people.filter((p) => matchesFilter(p, { q })).slice(0, 7).map((p) => ({ html: `<span class="avatar xs">${esc(initials(p))}</span><span class="grow"><b>${esc(fullName(p))}</b> <span class="sub">${esc(p.phones[0] ? fmtPhone(p.phones[0]) : p.emails[0] || '')}</span></span>${stageBadge(p.stage)}`, run: () => go('person-' + p.id) }));
+      S.properties.filter((x) => [x.address, x.city, x.parcel, x.mls].join(' ').toLowerCase().includes(ql)).slice(0, 4).forEach((x) => items.push({ html: `${ic('pin')}<span class="grow"><b>${esc(propLabel(x))}</b> <span class="sub">${esc([x.city, owners(x).map(fullName).join(', ')].filter(Boolean).join(' · '))}</span></span><span class="badge">Property</span>`, run: () => go('property-' + x.id) }));
       PAGES.filter(([id, name]) => name.toLowerCase().includes(ql) && (id !== 'inbox' || has.gmail)).forEach(([id, name, icon]) => items.push({ html: `${ic(icon)}<span class="grow">Go to ${esc(name)}</span>`, run: () => go(id) }));
       const isPhone = digits(q).length >= 7 && !/[a-z]/i.test(q); const isEmail = /^\S+@\S+\.\S+$/.test(q); const parts = q.split(/\s+/);
       items.push({ html: `${ic('plus')}<span class="grow">Add <b>${esc(q)}</b> as a new person</span>`, run: () => addPerson({ firstName: isPhone || isEmail ? '' : parts[0], lastName: isPhone || isEmail ? '' : parts.slice(1).join(' '), phones: isPhone ? [digits(q)] : [], emails: isEmail ? [q.toLowerCase()] : [], tags: [] }) });
@@ -2107,6 +2446,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const act = el.closest('[data-act]');
     if (act) { // call: let the tel: link open the dialer, then bring up the composer
       const kind = act.dataset.act; const dest = 'person-' + act.dataset.pid;
+      if (kind === 'call') AUTO.call = { pid: act.dataset.pid, at: Date.now(), left: false };
       if (kind !== 'call') e.preventDefault();
       setTimeout(() => { tab = kind; if (route === dest) render(); else go(dest); const b = $('#cBody'); if (b && kind !== 'call') b.focus(); }, 0);
       return;
@@ -2120,7 +2460,9 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const pf = el.closest('[data-planfor]'); if (pf) { const p = person(pf.dataset.planfor); if (p) pickPlan(p); return; }
     const nu = el.closest('[data-nurture]'); if (nu) { const p = person(nu.dataset.nurture); if (p) toNurture(p); return; }
     const nd = el.closest('[data-newdeal]'); if (nd) { const p = person(nd.dataset.pid); editDeal(null, p ? { personId: p.id, name: fullName(p) + ': ' } : {}); return; }
+    const lp = el.closest('[data-linkprop]'); if (lp) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) linkPropFlow(p); return; }
     if (el.closest('button, input, select, textarea, label, summary, a')) return;
+    const pr = el.closest('[data-prop]'); if (pr) { go('property-' + pr.dataset.prop); return; }
     const et = el.closest('[data-edittask]'); if (et) { const x = S.tasks.find((y) => y.id === et.dataset.edittask); if (x) editTask(x); return; }
     const ap = el.closest('[data-appt]'); if (ap) { const x = S.appts.find((y) => y.id === ap.dataset.appt); if (x) editAppt(x); return; }
     const gd = el.closest('[data-godeal]'); if (gd) { go('deal-' + gd.dataset.godeal); return; }
@@ -2130,8 +2472,8 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
 
   // ---------- boot ----------
   const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : id === 'deals' ? '<span class="count hidden" data-count="deals"></span>' : '';
-  $('#nav').innerHTML = PAGES.slice(0, 7).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('')
-    + '<div class="nav-label">Set up</div>' + PAGES.slice(7).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span></a>`).join('');
+  $('#nav').innerHTML = PAGES.slice(0, 8).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('')
+    + '<div class="nav-label">Set up</div>' + PAGES.slice(8).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span></a>`).join('');
   $('#tabbar').innerHTML = PAGES.filter(([id]) => ['home', 'people', 'tasks', 'deals'].includes(id)).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('') + `<button id="moreBtn" type="button">${ic('more')}<span>More</span></button>`;
   $('#addPersonBtn').innerHTML = `${ic('plus')}<span class="hide-sm">Add Person</span>`;
   $('#quickTaskBtn').innerHTML = `${ic('plus')}<span>Task</span>`;
@@ -2144,11 +2486,14 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   const statusSig = () => [ST.mode, ST.ready, ST.timedOut, has.gmail, has.calendar, has.downloads].join('|');
   let lastSig = statusSig();
   CRM.on((type) => {
+    if (type === 'change') remindersSoon();
     if (type === 'remote') { softRender(); return; }
     const sig = statusSig();
     if (type === 'status' && sig !== lastSig) { lastSig = sig; softRender(); } else updateChrome();
   });
   route = cleanRoute(location.hash);
   render();
+  setTimeout(() => { remindersSoon(); autoGmail(); }, 6000);
+  setInterval(() => { if (document.visibilityState === 'visible') autoGmail(); }, 10 * 60000);
   setInterval(() => { if (document.visibilityState === 'visible') softRender(); }, 5 * 60000); // keeps "3m ago" and due dates current
 })();

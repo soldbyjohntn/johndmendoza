@@ -9,7 +9,7 @@ window.CRM = (function () {
   const LOCAL_KEY = 'mendoza-crm-v1';        // website / local-file mode
   const CLOUD_KEY = 'mendoza-crm-cloud-v1';  // cache of cloud data
   const PEND_KEY = 'mendoza-crm-pending-v1'; // paths changed here but not yet confirmed by the cloud
-  const COLS = ['people', 'tasks', 'appts', 'deals', 'plans', 'templates', 'smartLists'];
+  const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists'];
   const KEYS = COLS.concat(['events']);
   const ID_OK = /^[A-Za-z0-9_\-.~:@+]{1,120}$/;
 
@@ -327,6 +327,10 @@ window.CRM = (function () {
     const deal = (i, name, type, stage, price, close) => S.deals.push({ id: uid(), sample: true, personId: P(i), name, type, stage, price, commission: 3, closeDate: addDays(t, close) });
     deal(4, 'Nguyen: 1180 Old Glory Rd', 'Buyer', 'Under Contract', 342000, 24); deal(2, 'Carter: 412 Ridge View Ln', 'Seller', 'Showing / Listing Appt', 465000, 60);
     deal(1, 'Hall: STR Cabin #1', 'Investment / STR', 'Prospect', 625000, 45); deal(6, 'Ramirez: 77 Hickory Hollow', 'Buyer', 'Closed', 289000, -20);
+    const prp = (address, city, kind, o) => { const x = Object.assign({ id: uid(), sample: true, address, city, county: 'Blount', parcel: '', kind, status: '', mls: '', beds: '', baths: '', acres: '', septic: '', permits: '', utilities: '', access: '', link: '', people: [], notes: [], created: ago(5) }, o); S.properties.push(x); return x; };
+    const pr1 = prp('412 Ridge View Ln', 'Maryville', 'Single family', { status: 'Listing appointment done', people: [{ personId: P(2), role: 'Owner' }] });
+    prp('88 Laurel Creek Rd', 'Townsend', 'Cabin / STR', { status: 'Owner may sell in 3-6 months', septic: 'Sample: 3 bedroom permit on file', permits: 'Sample: short-term rental status not verified', people: [{ personId: P(7), role: 'Owner' }], notes: [{ id: uid(), date: ago(3), body: 'Sample note: owner asked what similar cabins rent for.' }] });
+    S.deals.forEach((d) => { if (d.sample && d.name.indexOf('412 Ridge View') >= 0) d.propertyId = pr1.id; });
   }
   function start(withSample) { starter(); if (withSample) sample(); S.settings.onboarded = true; save(); }
   function sampleCount() { return S.people.filter((p) => p.sample).length; }
@@ -335,11 +339,24 @@ window.CRM = (function () {
     S.people = S.people.filter((p) => !p.sample);
     ['tasks', 'appts', 'deals'].forEach((k) => { S[k] = S[k].filter((x) => !x.sample && !ids.has(x.personId)); });
     S.events = S.events.filter((e) => !ids.has(e.personId));
+    S.properties = S.properties.filter((x) => !x.sample);
+    S.properties.forEach((x) => { if (Array.isArray(x.people)) x.people = x.people.filter((l) => !ids.has(l.personId)); });
     save();
   }
   // Data left in this browser by the earlier, device-only version of the CRM.
   function legacy() { if (!inClaude) return null; const d = readStored(LOCAL_KEY); return d && Array.isArray(d.people) && d.people.length ? d : null; }
   function importLegacy() { const d = legacy(); if (!d) return false; replaceAll(d); return true; }
+
+  // Reads every collection back from the cloud and compares the counts with this device.
+  function cloudCheck() {
+    if (!db || st.mode !== 'cloud') return Promise.resolve({ ok: false, reason: st.mode === 'local' ? 'This copy saves only in this browser. There is no cloud storage to check. Use your Claude link for real client data.' : 'Cloud storage is not connected in this view. Your changes are kept on this device.' });
+    return Promise.all(COLS.map((k) => db.collection(k).get())).then((snaps) => {
+      const counts = {}; let cached = false;
+      snaps.forEach((s, i) => { if (s.metadata && s.metadata.fromCache) cached = true; counts[COLS[i]] = { cloud: s.docs.filter((d) => d.exists !== false).length, local: S[COLS[i]].filter((it) => ID_OK.test(it.id)).length }; });
+      if (cached) return { ok: false, reason: 'The cloud could not be reached just now, so nothing could be compared. Your changes are kept on this device. Try again when you are online.' };
+      return { ok: true, counts, pending: plan().length };
+    });
+  }
 
   // ---------- files ----------
   function download(name, text, type) {
@@ -401,6 +418,6 @@ window.CRM = (function () {
     util: { uid, pad, dateStr, todayStr, parseDate, addDays, digits, clone },
     on(fn) { subs.add(fn); }, save, replaceAll, start, sampleCount, removeSample, legacy, importLegacy,
     canOnboard() { return st.mode === 'local' || st.mode === 'device' || st.ready || st.timedOut; },
-    download, tool, toolError, uncertain, ai() { return ask; },
+    download, tool, toolError, uncertain, cloudCheck, ai() { return ask; },
   };
 })();
