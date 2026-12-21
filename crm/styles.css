@@ -491,3 +491,9 @@ ul.hist { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 1
 .tick { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 12px; cursor: pointer; } .tick input { margin-top: 4px; width: 18px; height: 18px; flex: none; accent-color: var(--gold-d); }
 .row.cl { cursor: pointer; } .row.cl .m.cl-m { display: block; text-decoration: none; overflow-wrap: anywhere; }
 @media (max-width: 800px) { .alertbar { padding: 8px 14px; } .alertbar .ab-next { display: block; } .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* next step, permission, history, source report */
+.nextstep.none { border-left-color: var(--gold); background: var(--gold-l); }
+.row.gaps { flex-wrap: wrap; gap: 8px; } .row.warn-row { background: var(--red-l); }
+details.hist > summary { cursor: pointer; list-style: none; } details.hist > summary::-webkit-details-marker { display: none; }
+details.hist[open] > summary { border-bottom: 1px solid var(--line); } details.hist { margin-bottom: 16px; }
+table.rep tr.total td { font-weight: 600; border-top: 2px solid var(--line-2); }

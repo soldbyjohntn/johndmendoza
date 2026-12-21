@@ -41,6 +41,15 @@ keyboard shortcuts (`/`, `N`, `T`, `G` then a letter, `J` / `K`).
 - **Safeguards:** a reminder when the last backup is over 7 days old, and "Test a backup file" to check a backup opens before you need it.
 - **Phone:** the + button opens a short add-lead form.
 
+## Next steps, permission, history and reporting
+
+- **Next step:** after you log a call, text, email or note for someone with nothing scheduled, the CRM asks when you will follow up. Open deals show their next step (a task tied to the deal, a confirmed deadline, or a checklist target date); deals with none are listed on Home and tagged on the board.
+- **Permission to contact:** each person has a record per channel (email, text, phone) of whether they gave permission or opted out, with the date and how you know. An opt-out blocks sending by that channel from the CRM and skips those action plan steps. An inbound email that looks like an unsubscribe request is flagged for review, never applied automatically. This is a record, not legal advice.
+- **History:** each deal keeps a log of stage, price, closing date, contact and property changes, people added or removed, checklist owner, status, target date and document changes, alongside the Contract Timeline's own history.
+- **Deal team:** buyer, co-buyer, seller, lender, title or closing, inspector and other agent can be added to one deal with roles, including contacts who are not in the CRM yet. They are tagged "Deal contact" and kept out of lead lists and reports.
+- **Reports:** per lead source, the leads added in the period, share contacted, typical time to first contact, appointments, offers, under contract, closed, lead-to-closed rate and commission.
+- **Sensitive details:** notes that look like they contain a Social Security, card, bank or ID number are stopped with a prompt to keep them in Dotloop or with the lender. Documents are tracked by name or link only.
+
 ## Properties, reminders and checklists
 
 - **Properties** are their own records (and their own cloud collection): address, parcel, type, septic, permits, utilities, access, notes, linked people with a role, and every deal on that property. A new property, deal or quick lead is matched against existing records by parcel number or by street address (so "Ridge View Lane" and "Ridge View Ln" are the same place).
