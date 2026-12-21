@@ -467,3 +467,18 @@ ul.hist { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 1
   .sbs { grid-template-columns: 1fr; } .sbs .arrow { display: none; }
   .item.dl { background: var(--red); }
 }
+
+/* ---------- next step, home views, duplicates, checklist ---------- */
+.nextstep { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-bottom: 16px; border-left: 4px solid var(--blue); flex-wrap: wrap; }
+.nextstep.late { border-left-color: var(--red); } .nextstep.none { border-left-color: var(--gold); background: var(--gold-l); }
+.nextstep .grow { flex: 1 1 240px; min-width: 0; } .nextstep .t { font-weight: 600; overflow-wrap: anywhere; } .nextstep .m { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.ns-l { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); flex: 0 0 auto; }
+.home-views { margin-bottom: 16px; align-items: center; }
+.home-views a.chip { text-decoration: none; color: inherit; }
+.home-views .btn { margin-left: auto; }
+.dup { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.dup .grow { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; } .dup .m { color: var(--muted); font-size: 12.5px; }
+.dup-a { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row.cl { min-height: 44px; padding-top: 7px; padding-bottom: 7px; } .row.cl.done .t { color: var(--muted); text-decoration: line-through; }
+.row.cl .m { display: inline; }
+@media (max-width: 800px) { .home-views .btn { margin-left: 0; width: 100%; } }

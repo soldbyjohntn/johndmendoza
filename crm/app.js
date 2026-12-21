@@ -84,6 +84,11 @@
     { id: 'active', name: 'Active Clients', test: (p) => ['Active Client', 'Under Contract'].includes(p.stage) },
     { id: 'stale', name: 'Need Follow-Up', test: (p) => !['Trash', 'Closed', 'Past Client'].includes(p.stage) && !isNewLead(p) && daysBetween(localDay(lastActivity(p)), todayStr()) >= (Number(S.settings.staleDays) || 14) },
     { id: 'nurture', name: 'Nurture', test: (p) => p.stage === 'Nurture' },
+    { id: 'newtoday', name: 'New leads today', test: (p) => p.stage === 'Lead' && localDay(p.created) === todayStr() },
+    { id: 'quiet7', name: 'No contact in 7 days', test: (p) => !['Trash', 'Closed', 'Past Client', 'Sphere'].includes(p.stage) && daysBetween(localDay(lastActivity(p)), todayStr()) >= 7 },
+    { id: 'buyers', name: 'Active buyers', test: (p) => ['Hot Prospect', 'Active Client', 'Under Contract'].includes(p.stage) && p.tags.some((t) => /buyer/i.test(t)) },
+    { id: 'pastcheck', name: 'Past clients to check in with', test: (p) => ['Past Client', 'Closed'].includes(p.stage) && daysBetween(localDay(lastActivity(p)), todayStr()) >= 90 },
+    { id: 'nonext', name: 'No next step', test: (p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !hasNextStep(p) },
     { id: 'past', name: 'Past Clients', test: (p) => p.stage === 'Past Client' || p.stage === 'Closed' },
     { id: 'trash', name: 'Trash', test: (p) => p.stage === 'Trash' },
   ];
@@ -107,7 +112,7 @@
     const ev = Object.assign({ id: uid(), personId, type, body: String(body || '').slice(0, 6000), date: new Date().toISOString() }, extra || {});
     S.events.push(ev);
     const p = person(personId);
-    if (p && ['call', 'text', 'email', 'appt'].includes(type)) {
+    if (p && ['call', 'text', 'email', 'appt'].includes(type) && !(extra && extra.dir === 'in')) {
       p.lastContacted = ev.date;
       if (p.stage === 'Lead') p.stage = 'Attempted Contact';
       if (type === 'call' && extra && extra.outcome === 'Talked' && p.stage === 'Attempted Contact') p.stage = 'Hot Prospect';
@@ -128,11 +133,11 @@
     logEvent(personId, 'system', `Action plan started: ${plan.name} (${plan.steps.length} steps)`);
     return plan.steps.length;
   }
-  function stopPlan(personId, planId) {
+  function stopPlan(personId, planId, reason) {
     const p = person(personId); const plan = S.plans.find((x) => x.id === planId);
     S.tasks = S.tasks.filter((x) => !(x.personId === personId && x.planId === planId && !x.done));
     if (p) p.plans = (p.plans || []).filter((x) => x.planId !== planId);
-    logEvent(personId, 'system', `Action plan stopped: ${plan ? plan.name : ''}`);
+    logEvent(personId, 'system', `Action plan stopped${reason ? ' because ' + reason : ''}: ${plan ? plan.name : ''}`);
   }
 
   // ---------- toast, dialogs, modal ----------
@@ -245,13 +250,14 @@
       <div class="f full"><label>Tags</label><input name="tags" value="${esc(p.tags.join(', '))}" placeholder="Buyer, Seller, STR Investor" list="tagList" autocomplete="off"><datalist id="tagList">${allTags().map((t) => `<option value="${esc(t)}">`).join('')}</datalist><div class="hint">Separate tags with commas</div></div>
       ${isNew && S.plans.length ? `<div class="f full"><label>Start an action plan</label><select name="planId">${opts(S.plans.map((x) => ({ value: x.id, label: x.name })), s.newLeadPlanId || '', 'None')}</select></div>` : ''}
       </div>
-      <details class="more-fields" ${p.address || p.propertyType || p.areas || p.priceMax || p.background || p.birthday || p.closeAnniversary ? 'open' : ''}><summary>More details</summary><div class="form-grid">
+      <details class="more-fields" ${p.address || p.propertyType || p.areas || p.priceMax || p.background || p.birthday || p.closeAnniversary || p.prefContact ? 'open' : ''}><summary>More details</summary><div class="form-grid">
       <div class="f full"><label>Address</label><input name="address" value="${esc(p.address)}" autocomplete="off"></div>
       <div class="f"><label>Timeframe</label><select name="timeframe">${opts(s.timeframes, p.timeframe || 'Unknown')}</select></div>
       <div class="f"><label>Property type</label><input name="propertyType" value="${esc(p.propertyType)}" placeholder="Single Family, Land, Cabin"></div>
       <div class="f"><label>Price min</label><input name="priceMin" type="number" inputmode="numeric" value="${esc(p.priceMin)}"></div>
       <div class="f"><label>Price max</label><input name="priceMax" type="number" inputmode="numeric" value="${esc(p.priceMax)}"></div>
       <div class="f full"><label>Areas of interest</label><input name="areas" value="${esc(p.areas)}" placeholder="Sevierville, Pigeon Forge"></div>
+      <div class="f"><label>Prefers to be reached by</label><select name="prefContact">${opts(['Call', 'Text', 'Email'], p.prefContact || '', 'No preference')}</select></div>
       <div class="f"><label>Birthday (MM-DD)</label><input name="birthday" value="${esc(p.birthday)}" placeholder="04-21"></div>
       <div class="f"><label>Closing anniversary (MM-DD)</label><input name="closeAnniversary" value="${esc(p.closeAnniversary)}" placeholder="09-15"></div>
       <div class="f full"><label>Background</label><textarea name="background">${esc(p.background)}</textarea></div>
@@ -265,7 +271,7 @@
       stage: d.stage, source: d.source, tags: [...new Set(splitList(d.tags))],
       address: d.address.trim(), timeframe: d.timeframe, propertyType: d.propertyType.trim(),
       priceMin: d.priceMin ? Number(d.priceMin) : '', priceMax: d.priceMax ? Number(d.priceMax) : '',
-      areas: d.areas.trim(), birthday: mmdd(d.birthday), closeAnniversary: mmdd(d.closeAnniversary), background: d.background,
+      areas: d.areas.trim(), prefContact: d.prefContact || '', birthday: mmdd(d.birthday), closeAnniversary: mmdd(d.closeAnniversary), background: d.background,
     });
   }
   const findDuplicate = (p) => S.people.find((o) => o.id !== p.id && (p.emails.some((e) => o.emails.includes(e)) || p.phones.some((ph) => o.phones.some((x) => digits(x).slice(-10) === digits(ph).slice(-10)))));
@@ -287,7 +293,7 @@
         if (!d.firstName.trim() && !d.lastName.trim() && !d.phones.trim() && !d.emails.trim()) { toast('Enter a name, phone or email'); return false; }
         const p = readPerson(d, { id: uid(), plans: [], created: new Date().toISOString(), lastContacted: null });
         const dup = findDuplicate(p);
-        if (dup) { ask(`${fullName(dup)} already has this phone or email. Add anyway?`, { ok: 'Add anyway' }).then((ok) => { if (ok) { m.close(); finish(p, d); } }); return false; }
+        if (dup) { ask(`${fullName(dup)} already has this phone or email.`, { choices: [{ label: 'Open ' + fullName(dup), value: 'open' }, { label: 'Add as a separate person', value: 'add' }] }).then((c) => { if (c === 'open') { m.close(); go('person-' + dup.id); } else if (c === 'add') { m.close(); finish(p, d); } }); return false; }
         finish(p, d);
       },
     });
@@ -307,7 +313,7 @@
       danger: { label: 'Delete person', onClick: () => { deletePeople([p.id]); } },
       onSubmit(d) {
         const prev = p.stage; readPerson(d, p);
-        if (prev !== p.stage) logEvent(p.id, 'stage', `${prev} → ${p.stage}`);
+        if (prev !== p.stage) { logEvent(p.id, 'stage', `${prev} → ${p.stage}`); stageRules(p, p.stage); }
         save(); render();
       },
     });
@@ -318,12 +324,14 @@
       const set = new Set(ids);
       S.people = S.people.filter((p) => !set.has(p.id));
       ['events', 'tasks', 'appts', 'deals'].forEach((k) => { S[k] = S[k].filter((x) => !set.has(x.personId)); });
+      S.deals.forEach((d) => { if (Array.isArray(d.people)) d.people = d.people.filter((x) => !set.has(x.personId)); });
+      S.people.forEach((o) => { if (Array.isArray(o.relations)) o.relations = o.relations.filter((r) => !set.has(r.personId)); });
       save(); toast('Deleted');
       if (route.startsWith('person-')) go('people'); else render();
       return true;
     });
   }
-  function setStage(p, stage) { if (p.stage === stage) return; logEvent(p.id, 'stage', `${p.stage} → ${stage}`); p.stage = stage; }
+  function setStage(p, stage) { if (p.stage === stage) return; logEvent(p.id, 'stage', `${p.stage} → ${stage}`); p.stage = stage; stageRules(p, stage); }
 
   function editTask(t, defaults) {
     const isNew = !t;
@@ -540,7 +548,11 @@
     dates.sort((a, b) => a.n - b.n);
     const hour = new Date().getHours();
     const sampleN = CRM.sampleCount();
-    const personRow = (p, meta) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${meta}</div></div>${contactBtns(p)}</div>`;
+    const acts = (p) => `${contactBtns(p)}<button class="icon-btn" title="Add a task" aria-label="Add a task" data-newtask data-pid="${p.id}">${ic('tasks')}</button><button class="icon-btn" title="Start a plan" aria-label="Start a plan" data-planfor="${p.id}">${ic('zap')}</button>`;
+    const personRow = (p, meta, full) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${meta}</div></div>${full ? acts(p) : contactBtns(p)}</div>`;
+    const noNext = noNextStep(); const todayAppts = S.appts.filter((a) => a.start.slice(0, 10) === t).length;
+    const views = ['newtoday', 'quiet7', 'buyers', 'pastcheck'].map((id) => { const l = LISTS.find((x) => x.id === id); return `<a class="chip" href="#people" data-list="${id}">${esc(l.name)}<span class="n">${S.people.filter(l.test).length}</span></a>`; }).join('');
+    const bkDays = S.settings.lastBackup ? daysBetween(S.settings.lastBackup, t) : null; const realPeople = S.people.filter((p) => !p.sample).length;
     const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
     view().innerHTML = `
@@ -553,18 +565,23 @@
         <a class="card stat" href="#deals"><div class="n">${money(open.reduce((s, d) => s + gci(d), 0))}</div><div class="l">Pipeline commission, ${plural(open.length, 'deal')}</div></a>
         <a class="card stat" href="#reports"><div class="n">${money(closedYr.reduce((s, d) => s + gci(d), 0))}</div><div class="l">Closed in ${yr}, ${plural(closedYr.length, 'deal')}</div></a>
       </div>
+      ${realPeople >= 5 && (bkDays === null || bkDays >= 7) ? `<div class="notice">${bkDays === null ? 'You have not downloaded a backup yet.' : `Your last backup was ${bkDays} days ago.`} <a href="#setup">Download one in Settings</a></div>` : ''}
+      <div class="chips home-views">${views}${has.gmail ? `<button class="btn sm" id="chkReplies">${ic('mail')} Check Gmail for replies</button>` : ''}</div>
       ${homeAttention()}
       <div class="grid g-2">
         <div class="card"><div class="card-h"><h2>New leads</h2><span class="sub">Not contacted yet</span><div class="spacer"></div>${has.gmail ? `<a class="btn sm" href="#inbox">${ic('inbox')} Check Gmail</a>` : ''}</div>
-          ${newLeads.length ? newLeads.slice(0, 6).map((p) => personRow(p, `${esc(p.source || 'No source')} · came in ${ago(p.created).toLowerCase()}`)).join('') + (newLeads.length > 6 ? `<a class="row more" href="#people" data-list="new">See all ${newLeads.length}</a>` : '') : '<div class="empty">Every new lead has been contacted.</div>'}
+          ${newLeads.length ? newLeads.slice(0, 6).map((p) => personRow(p, `${esc(p.source || 'No source')} · came in ${ago(p.created).toLowerCase()}`, true)).join('') + (newLeads.length > 6 ? `<a class="row more" href="#people" data-list="new">See all ${newLeads.length}</a>` : '') : '<div class="empty">Every new lead has been contacted.</div>'}
         </div>
         <div class="card"><div class="card-h"><h2>Due today</h2><div class="spacer"></div><button class="btn sm" data-newtask>${ic('plus')} Task</button></div>
           ${due.length ? due.slice(0, 7).map((x) => taskRow(x)).join('') + (due.length > 7 ? `<a class="row more" href="#tasks">See all ${due.length}</a>` : '') : '<div class="empty">Nothing due today.</div>'}
         </div>
-        <div class="card"><div class="card-h"><h2>Upcoming appointments</h2><div class="spacer"></div><button class="btn sm" data-newappt>${ic('plus')} Appointment</button></div>
+        <div class="card"><div class="card-h"><h2>No next step</h2><span class="sub">Open leads and clients with nothing scheduled</span><div class="spacer"></div>${noNext.length ? `<a class="btn sm" href="#people" data-list="nonext">See all</a>` : ''}</div>
+          ${noNext.length ? noNext.slice(0, 6).map((p) => personRow(p, `${esc(p.stage)} · last contact ${ago(p.lastContacted).toLowerCase()}`, true)).join('') + (noNext.length > 6 ? `<a class="row more" href="#people" data-list="nonext">See all ${noNext.length}</a>` : '') : '<div class="empty">Everyone you are working has a next step.</div>'}
+        </div>
+        <div class="card"><div class="card-h"><h2>Appointments</h2><span class="sub">${todayAppts ? `${todayAppts} today` : 'None today'}</span><div class="spacer"></div><button class="btn sm" data-newappt>${ic('plus')} Appointment</button></div>
           ${upcoming.length ? upcoming.map((a) => { const p = person(a.personId); const d = parseDate(a.start); return `<div class="row" data-appt="${a.id}">
             <div class="datebox"><span>${d.toLocaleDateString('en-US', { month: 'short' })}</span><b>${d.getDate()}</b></div>
-            <div class="grow"><div class="t">${esc(a.title)}</div><div class="m">${fmtTime(a.start)}${p ? ' · ' + esc(fullName(p)) : ''}${a.location ? ' · ' + esc(a.location) : ''}</div></div></div>`; }).join('') : '<div class="empty">No upcoming appointments.</div>'}
+            <div class="grow"><div class="t">${esc(a.title)}${a.start.slice(0, 10) === t ? ' <span class="badge gold">Today</span>' : ''}</div><div class="m">${fmtTime(a.start)}${p ? ' · ' + esc(fullName(p)) : ''}${a.location ? ' · ' + esc(a.location) : ''}</div></div></div>`; }).join('') : '<div class="empty">No upcoming appointments.</div>'}
         </div>
         <div class="card"><div class="card-h"><h2>Need follow-up</h2><span class="sub">Quiet for ${esc(S.settings.staleDays)}+ days</span><div class="spacer"></div>${staleP.length ? `<a class="btn sm" href="#people" data-list="stale">See all</a>` : ''}</div>
           ${staleP.length ? staleP.slice(0, 5).map((p) => personRow(p, `${esc(p.stage)} · last contact ${ago(p.lastContacted).toLowerCase()}`)).join('') : '<div class="empty">Everyone has heard from you recently.</div>'}
@@ -577,6 +594,7 @@
         </div>
       </div>`;
     const rm = $('#rmSample'); if (rm) rm.onclick = removeSampleFlow;
+    const cr = $('#chkReplies'); if (cr) cr.onclick = () => checkReplies(cr);
   }
   function removeSampleFlow() {
     ask('Remove all sample people, tasks, appointments and deals? Anything you added yourself stays.', { ok: 'Remove sample data', danger: true }).then((ok) => { if (ok) { CRM.removeSample(); toast('Sample data removed'); render(); } });
@@ -723,7 +741,7 @@
     const tasks = S.tasks.filter((x) => x.personId === id).sort((a, b) => a.due.localeCompare(b.due));
     const openTasks = tasks.filter((x) => !x.done); const doneTasks = tasks.filter((x) => x.done).reverse();
     const appts = S.appts.filter((a) => a.personId === id).sort((a, b) => b.start.localeCompare(a.start));
-    const deals = S.deals.filter((d) => d.personId === id);
+    const deals = dealsOf(id);
     const tpls = S.templates.filter((x) => x.type === tab);
     const idx = LS.order.indexOf(id);
     const ph = p.phones[0], em = p.emails[0];
@@ -732,7 +750,7 @@
       note: `<textarea id="cBody" placeholder="Add a note about ${esc(p.firstName || 'this person')}">${esc(draft.note)}</textarea>
         <div class="composer-f"><div class="spacer"></div><button class="btn primary" data-csubmit>Add Note</button></div>`,
       call: `<textarea id="cBody" placeholder="What did you talk about?">${esc(draft.call)}</textarea>
-        <div class="composer-f"><select id="cOutcome" aria-label="Call outcome">${opts(['Talked', 'Left Voicemail', 'No Answer', 'Bad Number', 'Busy'], 'Talked')}</select>
+        <div class="composer-f"><select id="cOutcome" aria-label="Call outcome">${opts(['Talked', 'Left Voicemail', 'No Answer', 'Missed Their Call', 'Bad Number', 'Busy'], 'Talked')}</select>
         ${ph ? `<a class="btn" href="tel:${esc(digits(ph))}">${ic('phone')} ${esc(fmtPhone(ph))}</a>` : '<span class="sub">No phone number on file</span>'}<div class="spacer"></div><button class="btn primary" data-csubmit>Log Call</button></div>`,
       text: `${tplSel}<textarea id="cBody" placeholder="Write a text message">${esc(draft.text)}</textarea>
         <div class="composer-f">${ph ? `<span class="sub">To ${esc(fmtPhone(ph))}</span>` : '<span class="sub">No phone number on file</span>'}<div class="spacer"></div>
@@ -751,7 +769,7 @@
         <button class="btn sm" data-step="1" ${idx === LS.order.length - 1 ? 'disabled' : ''} aria-label="Next person" title="Next (J)">Next ${ic('right')}</button>` : ''}</div>
       <div class="person-layout">
         <div class="left"><div class="card">
-          <div class="person-head"><div class="avatar lg">${esc(initials(p))}</div><div class="grow"><h1>${esc(fullName(p))}</h1><div class="sub">Last contact ${ago(p.lastContacted).toLowerCase()} · added ${fmtDate(localDay(p.created))}</div></div></div>
+          <div class="person-head"><div class="avatar lg">${esc(initials(p))}</div><div class="grow"><h1>${esc(fullName(p))}</h1><div class="sub">Last contact ${ago(p.lastContacted).toLowerCase()} · added ${fmtDate(localDay(p.created))}${p.prefContact ? ' · prefers ' + esc(p.prefContact.toLowerCase()) : ''}</div></div></div>
           <div class="quick">
             ${ph ? `<a class="btn" href="tel:${esc(digits(ph))}" data-act="call" data-pid="${p.id}">${ic('phone')} Call</a><button class="btn" data-act="text" data-pid="${p.id}">${ic('msg')} Text</button>` : ''}
             ${em ? `<button class="btn" data-act="email" data-pid="${p.id}">${ic('mail')} Email</button>` : ''}
@@ -767,16 +785,17 @@
           ${p.timeframe && p.timeframe !== 'Unknown' ? field('Timeframe', esc(p.timeframe)) : ''}
           ${p.birthday ? field('Birthday', esc(p.birthday)) : ''}${p.closeAnniversary ? field('Closing anniversary', esc(p.closeAnniversary)) : ''}
           ${p.background ? field('Background', `<span class="pre">${esc(p.background)}</span>`) : ''}
-          <div class="field actions"><button class="btn sm" data-edit>${ic('edit')} Edit details</button>${p.stage !== 'Trash' ? `<button class="btn sm ghost" data-trash>${ic('trash')} Move to Trash</button>` : ''}</div>
+          <div class="field actions"><button class="btn sm" data-edit>${ic('edit')} Edit details</button><button class="btn sm ghost" data-merge>${ic('swap')} Merge duplicate</button>${p.stage !== 'Trash' ? `<button class="btn sm ghost" data-trash>${ic('trash')} Move to Trash</button>` : ''}</div>
         </div></div>
         <div class="center">
+          ${nextStepHtml(p)}
           <div class="card composer">
             <div class="tabs" role="tablist">${['note', 'call', 'text', 'email'].map((k) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-tab="${k}">${ic(evIcon[k])} ${cap(k)}</button>`).join('')}</div>
             <div class="composer-b">${composer}</div>
           </div>
-          <div class="card timeline"><div class="card-h"><h2>Timeline</h2><span class="sub">${evs.length} ${evs.length === 1 ? 'entry' : 'entries'}</span></div>
+          <div class="card timeline"><div class="card-h"><h2>Timeline</h2><span class="sub">${evs.length} ${evs.length === 1 ? 'entry' : 'entries'}</span><div class="spacer"></div>${has.gmail && em ? `<button class="btn sm" data-syncmail>${ic('refresh')} Get emails from Gmail</button>` : ''}</div>
             ${evs.length ? evs.map((e) => `<div class="ev"><div class="ev-ico ${esc(e.type)}">${ic(evIcon[e.type] || 'note')}</div><div class="grow">
-              <div class="h"><b>${esc(evLabel[e.type] || e.type)}</b>${e.outcome ? ` · ${esc(e.outcome)}` : ''}${e.via === 'gmail' ? ' · sent with Gmail' : ''} · ${fmtDateTime(e.date)}</div>
+              <div class="h"><b>${esc(evLabel[e.type] || e.type)}</b>${e.dir === 'in' && e.type === 'email' ? ' · <span class="badge green">Received</span>' : e.via === 'gmail-sync' ? ' · sent (from Gmail)' : ''}${e.outcome ? ` · ${esc(e.outcome)}` : ''}${e.via === 'gmail' ? ' · sent with Gmail' : ''} · ${fmtDateTime(e.date)}</div>
               ${e.subject ? `<div class="subj">${esc(e.subject)}</div>` : ''}<div class="body">${esc(e.body)}</div></div>
               <button class="icon-btn del" data-delev="${esc(e.id)}" aria-label="Delete entry" title="Delete">${ic('trash')}</button></div>`).join('') : '<div class="empty">Nothing here yet. Log a call or add a note above.</div>'}
           </div>
@@ -789,9 +808,10 @@
             ${doneTasks.length ? `<details class="done-list"><summary>${doneTasks.length} completed</summary>${doneTasks.slice(0, 20).map((x) => taskRow(x, { noPerson: true })).join('')}</details>` : ''}
           </div>
           <div class="card"><div class="card-h"><h2>Action plans</h2></div>
-            ${(p.plans || []).map((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); return pl ? `<div class="row"><div class="grow"><div class="t">${esc(pl.name)}</div><div class="m">Started ${fmtDate(localDay(ap.applied))}</div></div><button class="btn sm danger" data-stopplan="${esc(pl.id)}">Stop</button></div>` : ''; }).join('')}
+            ${(p.plans || []).map((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); return pl ? `<div class="row"><div class="grow"><div class="t">${esc(pl.name)}</div><div class="m">Started ${fmtDate(localDay(ap.applied))} · ${S.tasks.filter((x) => x.personId === p.id && x.planId === pl.id && !x.done).length} steps left${planRule(pl).stopOnReply ? ' · stops if they reply' : ''}</div></div><button class="btn sm" data-snoozeplan="${esc(pl.id)}" title="Push every remaining step back 7 days">Snooze 7d</button><button class="btn sm danger" data-stopplan="${esc(pl.id)}">Stop</button></div>` : ''; }).join('')}
             <div class="card-b"><select data-applyplan class="wide-sel" aria-label="Start an action plan">${opts(S.plans.filter((pl) => !(p.plans || []).some((x) => x.planId === pl.id)).map((x) => ({ value: x.id, label: x.name })), '', 'Start an action plan')}</select></div>
           </div>
+          ${relationsCard(p)}
           <div class="card"><div class="card-h"><h2>Appointments</h2><div class="spacer"></div><button class="btn sm" data-newappt data-pid="${p.id}">${ic('plus')} Add</button></div>
             ${appts.length ? appts.map((a) => `<div class="row" data-appt="${a.id}"><div class="grow"><div class="t">${esc(a.title)}</div><div class="m">${fmtDate(a.start)} ${fmtTime(a.start)}${a.start.slice(0, 10) < t ? ' · past' : ''}</div></div></div>`).join('') : '<div class="empty">None scheduled.</div>'}
           </div>
@@ -804,6 +824,11 @@
     const v = view();
     $('[data-stage]', v).onchange = (e) => { setStage(p, e.target.value); e.target.blur(); save(); render(); };
     $('[data-edit]', v).onclick = () => editPerson(p);
+    $('[data-merge]', v).onclick = () => mergeFlow(p);
+    $('[data-addrel]', v).onclick = () => addRelation(p);
+    $$('[data-rmrel]', v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const o = person(b.dataset.rmrel); p.relations = (p.relations || []).filter((r) => r.personId !== b.dataset.rmrel); if (o) o.relations = (o.relations || []).filter((r) => r.personId !== p.id); save(); render(); });
+    $$('[data-snoozeplan]', v).forEach((b) => b.onclick = () => { const n = snoozePlan(p, b.dataset.snoozeplan, 7); save(); render(); toast(`${n} step${n === 1 ? '' : 's'} pushed back 7 days`); });
+    const sm = $('[data-syncmail]', v); if (sm) sm.onclick = () => syncPersonMail(p, sm);
     const tr = $('[data-trash]', v); if (tr) tr.onclick = () => { const prev = p.stage; setStage(p, 'Trash'); save(); go('people'); toast(`Moved <b>${esc(fullName(p))}</b> to Trash`, { label: 'Undo', run: () => { setStage(p, prev); save(); render(); } }); };
     $('[data-addtag]', v).onclick = () => ask('Add a tag:', { input: true, ok: 'Add' }).then((tg) => { if (tg && !p.tags.includes(tg)) { p.tags.push(tg); save(); render(); } });
     $$('[data-rmtag]', v).forEach((b) => b.onclick = () => { p.tags = p.tags.filter((x) => x !== b.dataset.rmtag); save(); render(); });
@@ -826,11 +851,15 @@
       const send = b.hasAttribute('data-send');
       if (send && kind === 'email') openLink(`mailto:${encodeURIComponent(em)}?subject=${encodeURIComponent(sj)}&body=${encodeURIComponent(text)}`);
       if (send && kind === 'text') openLink(`sms:${digits(ph)}?&body=${encodeURIComponent(text)}`);
-      logEvent(p.id, kind, text, Object.assign({}, outcome ? { outcome } : {}, sj ? { subject: sj } : {}));
+      const missed = kind === 'call' && outcome === 'Missed Their Call';
+      logEvent(p.id, kind, text, Object.assign({}, outcome ? { outcome } : {}, sj ? { subject: sj } : {}, missed ? { dir: 'in' } : {}));
+      if (missed && !S.tasks.some((x) => x.personId === p.id && !x.done && x.auto === 'callback')) S.tasks.push({ id: uid(), personId: p.id, title: `Call ${p.firstName || fullName(p)} back`, type: 'Call', due: todayStr(), done: false, auto: 'callback', why: 'They called and you missed it' });
+      const stoppedPlans = kind === 'call' && outcome === 'Talked' ? heardFrom(p, 'talked') : [];
+      if (kind === 'email' || kind === 'text') S.tasks.forEach((x) => { if (x.personId === p.id && !x.done && x.auto === 'reply' && kind === 'email') { x.done = true; x.doneAt = new Date().toISOString(); } });
       draft[kind] = ''; if (kind === 'email') draft.subject = '';
-      body.blur(); save(); render(); toast(`${cap(kind)} logged`);
+      body.blur(); save(); render(); toast(stoppedPlans.length ? `Call logged. Stopped <b>${esc(stoppedPlans.join(', '))}</b> because you talked` : missed ? 'Missed call logged. Call-back task added for today' : `${cap(kind)} logged`);
       if (send && kind === 'text') copyText(text).then((ok) => { if (ok) toast(`Message copied. Paste it into a text to <b>${esc(fmtPhone(ph))}</b>`); });
-      if (kind === 'call' && outcome !== 'Talked') maybeFollowUp(p);
+      if (kind === 'call' && outcome !== 'Talked' && !missed) maybeFollowUp(p);
     });
     const gm = $('[data-gmail]', v);
     if (gm) gm.onclick = () => {
@@ -840,6 +869,7 @@
       gm.disabled = true; gm.textContent = 'Sending';
       CRM.tool('Gmail', 'send_message', { to: [em], subject: sj, body: text, includeSignature: true }).then(() => {
         logEvent(p.id, 'email', text, { subject: sj, via: 'gmail' });
+        S.tasks.forEach((x) => { if (x.personId === p.id && !x.done && x.auto === 'reply') { x.done = true; x.doneAt = new Date().toISOString(); } });
         if (draft.pid === p.id) { draft.email = ''; draft.subject = ''; }
         save(); if (document.activeElement) document.activeElement.blur(); if (route === 'person-' + p.id) render(); toast(`Email sent to <b>${esc(em)}</b>`);
       }, (e) => {
@@ -853,7 +883,7 @@
     if (S.tasks.some((x) => x.personId === p.id && !x.done && x.due >= todayStr())) return;
     ask(`Didn't reach ${p.firstName || fullName(p)}. Schedule a follow-up call for tomorrow?`, { ok: 'Schedule' }).then((ok) => {
       if (!ok) return;
-      S.tasks.push({ id: uid(), personId: p.id, title: 'Follow-up call', type: 'Call', due: addDays(todayStr(), 1), done: false });
+      S.tasks.push({ id: uid(), personId: p.id, title: 'Follow-up call', type: 'Call', due: addDays(todayStr(), 1), done: false, why: 'Your last call was not answered' });
       save(); render(); toast('Follow-up call scheduled for tomorrow');
     });
   }
@@ -1054,7 +1084,7 @@
     view().innerHTML = `
       <div class="view-head"><div><h1>Action Plans</h1><div class="sub">Follow-up sequences. Starting a plan on a person schedules every step as a task.</div></div><div class="spacer"></div><button class="btn primary" data-newplan>${ic('plus')} New Plan</button></div>
       <div class="grid g-2">${S.plans.map((pl) => { const active = S.people.filter((p) => (p.plans || []).some((x) => x.planId === pl.id)).length; return `<div class="card">
-        <div class="card-h"><h2>${esc(pl.name)}</h2>${S.settings.newLeadPlanId === pl.id ? '<span class="badge gold">Suggested for new people</span>' : ''}<div class="spacer"></div><span class="sub">${active} active</span><button class="btn sm" data-editplan="${esc(pl.id)}">Edit</button></div>
+        <div class="card-h"><h2>${esc(pl.name)}</h2>${S.settings.newLeadPlanId === pl.id ? '<span class="badge gold">Starts for new leads</span>' : ''}${planRule(pl).stopOnReply ? '<span class="badge">Stops on reply</span>' : ''}<div class="spacer"></div><span class="sub">${active} active</span><button class="btn sm" data-editplan="${esc(pl.id)}">Edit</button></div>
         ${(pl.steps || []).map((st) => `<div class="row"><span class="daytag">Day ${esc(st.day)}</span><div class="grow"><div class="t">${ic(typeIcon[st.type] || 'tasks', 'tiny')} ${esc(st.title)}</div>${st.templateId ? `<div class="m">Template: ${esc((S.templates.find((x) => x.id === st.templateId) || {}).name || 'deleted')}</div>` : ''}</div></div>`).join('') || '<div class="empty">No steps yet.</div>'}
       </div>`; }).join('') || '<div class="card empty span-2">No action plans yet. Create one to put your follow-up on rails.</div>'}</div>`;
     $('[data-newplan]', view()).onclick = () => editPlan();
@@ -1066,7 +1096,9 @@
     modal({
       title: isNew ? 'New Action Plan' : 'Edit Action Plan', wide: true,
       body: `<div class="f"><label>Plan name</label><input name="name" value="${esc(pl.name)}" autocomplete="off"></div>
-        <label class="checkline"><input type="checkbox" name="isDefault" ${S.settings.newLeadPlanId === pl.id ? 'checked' : ''}> Suggest this plan when I add a new person</label>
+        <label class="checkline"><input type="checkbox" name="isDefault" ${S.settings.newLeadPlanId === pl.id ? 'checked' : ''}> Start this plan for new leads (preselected when I add a person, and used by Quick lead)</label>
+        <label class="checkline"><input type="checkbox" name="stopOnReply" ${planRule(pl).stopOnReply ? 'checked' : ''}> Stop this plan when the person replies by email or I log a call as Talked</label>
+        <div class="f"><label>Also stop it when they move to one of these stages</label><input name="stopStages" value="${esc(planRule(pl).stopStages.join(', '))}" autocomplete="off"><div class="hint">Separate stages with commas. Leave blank to never stop on a stage change.</div></div>
         <div class="step head"><span>Day</span><span>Type</span><span>Step</span><span>Template</span><span></span></div>
         <div id="steps">${(pl.steps || []).map(stepRow).join('')}</div><button type="button" class="btn sm" id="addStep">${ic('plus')} Add step</button>
         <div class="hint">Day 0 is the day the plan starts. Editing a plan doesn't change tasks already scheduled.</div>`,
@@ -1078,7 +1110,7 @@
       },
       onSubmit(d, form) {
         if (!d.name.trim()) { toast('Give the plan a name'); return false; }
-        pl.name = d.name.trim();
+        pl.name = d.name.trim(); pl.stopOnReply = !!d.stopOnReply; pl.stopStages = splitList(d.stopStages);
         pl.steps = $$('#steps .step', form).map((r) => ({ day: Math.max(0, Number($('[name=day]', r).value) || 0), type: $('[name=type]', r).value, title: $('[name=stitle]', r).value.trim() || $('[name=type]', r).value, templateId: $('[name=templateId]', r).value })).sort((a, b) => a.day - b.day);
         if (isNew) S.plans.push(pl);
         if (d.isDefault) S.settings.newLeadPlanId = pl.id; else if (S.settings.newLeadPlanId === pl.id) S.settings.newLeadPlanId = '';
@@ -1135,8 +1167,9 @@
       </div><div class="modal-f"><button class="btn primary" type="submit">Save settings</button></div></form>
       <div class="card"><div class="card-h"><h2>Your data</h2><span class="sub">${S.people.length} people · ${S.tasks.length} tasks · ${S.deals.length} deals · ${S.events.length} timeline entries</span></div><div class="card-b">
         <p class="where">${ic(ST.mode === 'cloud' ? 'cloud' : 'key')}<span>${esc(where)}</span></p>
-        <div class="btn-row"><button class="btn primary" data-backup>${ic('down')} Download backup</button><button class="btn" data-restore>${ic('up')} Restore a backup</button>
-          <button class="btn" data-import>${ic('up')} Import people (CSV)</button><button class="btn" data-export>${ic('down')} Export people (CSV)</button></div>
+        <div class="btn-row"><button class="btn primary" data-backup>${ic('down')} Download backup</button><button class="btn" data-checkbk>${ic('check')} Test a backup file</button><button class="btn" data-restore>${ic('up')} Restore a backup</button>
+          <button class="btn" data-import>${ic('up')} Import people (CSV)</button><button class="btn" data-export>${ic('down')} Export people (CSV)</button><button class="btn" data-dupes>${ic('swap')} Find duplicates</button></div>
+        <p class="sub">${s.lastBackup ? `Last backup downloaded ${fmtDate(s.lastBackup)}.` : 'No backup downloaded yet.'} A browser page cannot save files on a schedule, so Home reminds you after 7 days.</p>
         <div class="btn-row">${sampleN ? `<button class="btn" data-rmsample>Remove sample data (${sampleN} people)</button>` : `<button class="btn" data-sample>Add sample data</button>`}<button class="btn danger" data-clearall>Erase everything</button></div>
       </div></div>
       <div class="card hide-sm"><div class="card-h"><h2>Keyboard shortcuts</h2></div><div class="card-b keys">${SHORTCUTS.map(([k, d]) => `<div><kbd>${k}</kbd><span>${d}</span></div>`).join('')}</div></div>`;
@@ -1151,7 +1184,13 @@
       save(); toast('Settings saved'); render();
     };
     const on = (q, fn) => { const el = $(q, v); if (el) el.onclick = fn; };
-    on('[data-backup]', () => saveFile(`mendoza-crm-backup-${todayStr()}.json`, JSON.stringify(S, null, 1), 'application/json'));
+    on('[data-backup]', () => { S.settings.lastBackup = todayStr(); save(); saveFile(`mendoza-crm-backup-${todayStr()}.json`, JSON.stringify(S, null, 1), 'application/json'); render(); });
+    on('[data-checkbk]', () => pickFile('.json,application/json', (txt) => {
+      let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is NOT a usable CRM backup. It could not be read. Download a fresh one.'); return; }
+      const n = (k) => (Array.isArray(d[k]) ? d[k].length : 0); const bad = d.people.filter((p) => !p || !p.id).length;
+      notice(`This backup can be restored.\n\nIt holds ${n('people')} people, ${n('tasks')} tasks, ${n('appts')} appointments, ${n('deals')} deals (${(d.deals || []).filter((x) => x && x.ct).length} with a Contract Timeline), ${n('events')} timeline entries, ${n('plans')} plans and ${n('templates')} templates.${bad ? `\n\n${bad} people records look damaged.` : ''}\n\nYour CRM now has ${S.people.length} people and ${S.deals.length} deals. Nothing was changed.`);
+    }));
+    on('[data-dupes]', dupFlow);
     on('[data-restore]', () => pickFile('.json,application/json', (txt) => {
       let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is not a CRM backup.'); return; }
       ask(`Replace everything in your CRM with this backup (${d.people.length} people)?`, { ok: 'Restore', danger: true }).then((ok) => { if (!ok) return; CRM.replaceAll(d); toast('Backup restored'); render(); });
@@ -1348,7 +1387,7 @@
     const head = `<div class="crumbs"><a href="#deals">${ic('left')} Deals</a></div>
       <div class="card deal-head"><div class="grow"><h1>${esc(d.name)}</h1>
         <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}</div></div>
-        <button class="btn" data-editdeal>${ic('edit')} Edit deal</button></div>`;
+        <button class="btn" data-editdeal>${ic('edit')} Edit deal</button></div>${dealExtras(d)}`;
     if (!ct) {
       view().innerHTML = head + `<div class="card welcome ct-start"><h2>Contract Timeline</h2>
         <p>Track what is due on this deal, who owes it, and the clause behind each date. Dotloop stays your source of truth for signed documents.</p>
@@ -1361,7 +1400,7 @@
         </div><p class="sub">These lists are an outline of where each form puts its terms, not the terms themselves. Every number of days and every date starts blank and comes from the signed agreement.</p>
         <p class="sub"><button class="btn sm" data-ctnew="example">Fill with a fictional example</button> to see how a worked timeline looks. Remove it later in Setup.</p></div>`;
       $$('[data-ctnew]', view()).forEach((b) => b.onclick = () => { d.ct = b.dataset.ctnew === 'example' ? ctExample($('#ctTz').value) : ctNew(b.dataset.ctnew, $('#ctTz').value); save(); render(); });
-      $('[data-editdeal]', view()).onclick = () => editDeal(d);
+      $('[data-editdeal]', view()).onclick = () => editDeal(d); wireDealExtras(d);
       return;
     }
     const tz = ct.tz; const dealFlags = ctDealFlags(d);
@@ -1420,6 +1459,7 @@
       ${(ct.log || []).length ? `<details class="card ct-log"><summary>Timeline history (${ct.log.length})</summary><ul class="hist">${ct.log.slice().reverse().map((h) => `<li>${esc(fmtDateTime(h.at))}: ${esc(h.text)}</li>`).join('')}</ul></details>` : ''}`;
     const v = view(); const item = (i) => ct.items.find((x) => x.id === i);
     const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(b); });
+    wireDealExtras(d);
     on('[data-editdeal]', () => editDeal(d)); on('[data-ctsetup]', () => editCtSetup(d));
     on('[data-adddoc]', () => editCtDoc(d)); on('[data-readpdf]', () => readPdfFlow(d));
     on('[data-addev]', () => editCtEvent(d)); on('[data-addit]', () => editCtItem(d));
@@ -1794,6 +1834,227 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   }
 
 
+  // ---------- next steps, replies, relationships, checklists ----------
+  const openStage = (p) => !['Trash', 'Closed', 'Past Client'].includes(p.stage);
+  const nextTask = (pid) => S.tasks.filter((x) => x.personId === pid && !x.done).sort((a, b) => a.due.localeCompare(b.due))[0];
+  const hasNextStep = (p) => !!nextTask(p.id) || S.appts.some((a) => a.personId === p.id && a.start.slice(0, 10) >= todayStr());
+  const noNextStep = () => S.people.filter((p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !hasNextStep(p)).sort((a, b) => lastActivity(a).localeCompare(lastActivity(b)));
+  function taskWhy(x) {
+    const pl = x.planId && S.plans.find((y) => y.id === x.planId);
+    if (pl) { const st = (pl.steps || []).find((s) => s.title === x.title); return `Step of the "${pl.name}" plan${st ? ` (day ${st.day})` : ''}`; }
+    return x.why || 'You added this task';
+  }
+  const planRule = (pl) => ({ stopOnReply: pl.stopOnReply !== false, stopStages: Array.isArray(pl.stopStages) ? pl.stopStages : ['Under Contract', 'Closed', 'Past Client', 'Trash'] });
+  function pickPlan(p) {
+    const list = S.plans.filter((pl) => !(p.plans || []).some((x) => x.planId === pl.id));
+    if (!list.length) { notice(S.plans.length ? `${fullName(p)} is already on every plan.` : 'No action plans yet. Create one under Action Plans.'); return; }
+    ask(`Start which plan for ${fullName(p)}?`, { choices: list.map((pl) => ({ label: `${pl.name} (${(pl.steps || []).length} steps)`, value: pl.id })) }).then((id) => { if (!id) return; const n = applyPlan(p.id, id); save(); render(); toast(`Plan started, ${n} tasks scheduled`); });
+  }
+  function snoozePlan(p, planId, days) {
+    let n = 0; S.tasks.forEach((x) => { if (x.personId === p.id && x.planId === planId && !x.done) { x.due = addDays(x.due < todayStr() ? todayStr() : x.due, days); n++; } });
+    const pl = S.plans.find((x) => x.id === planId); logEvent(p.id, 'system', `Action plan snoozed ${days} days: ${pl ? pl.name : ''}`); return n;
+  }
+  function toNurture(p) {
+    (p.plans || []).slice().forEach((ap) => stopPlan(p.id, ap.planId));
+    setStage(p, 'Nurture');
+    const nu = S.plans.find((pl) => /nurtur/i.test(pl.name)); const n = nu ? applyPlan(p.id, nu.id) : 0;
+    save(); render(); toast(nu ? `Moved to Nurture and started <b>${esc(nu.name)}</b> (${n} tasks)` : 'Moved to Nurture. Other plans stopped.');
+  }
+  // They answered: stop plans that say to stop on a reply, and make sure a reply is on the list.
+  function heardFrom(p, how) {
+    const stopped = [];
+    (p.plans || []).slice().forEach((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); if (pl && planRule(pl).stopOnReply) { stopPlan(p.id, pl.id, how === 'email' ? 'they replied by email' : 'you talked'); stopped.push(pl.name); } });
+    if (how === 'email' && !S.tasks.some((x) => x.personId === p.id && !x.done && x.auto === 'reply')) S.tasks.push({ id: uid(), personId: p.id, title: `Reply to ${p.firstName || fullName(p)}`, type: 'Email', due: todayStr(), done: false, auto: 'reply', why: 'They emailed you and it has not been answered from the CRM' });
+    return stopped;
+  }
+  function stageRules(p, stage) {
+    (p.plans || []).slice().forEach((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); if (pl && planRule(pl).stopStages.includes(stage)) stopPlan(p.id, pl.id, `stage changed to ${stage}`); });
+  }
+  function nextStepHtml(p) {
+    if (p.stage === 'Trash') return '';
+    const x = nextTask(p.id); const t = todayStr();
+    const ap = S.appts.filter((a) => a.personId === p.id && a.start.slice(0, 10) >= t).sort((a, b) => a.start.localeCompare(b.start))[0];
+    if (x) return `<div class="card nextstep ${x.due < t ? 'late' : ''}"><div class="ns-l">Next step</div><div class="grow"><div class="t">${ic(typeIcon[x.type] || 'tasks', 'tiny')} ${esc(x.title)} · <span class="${x.due < t ? 'late' : ''}">${relDay(x.due)}</span></div><div class="m">Why: ${esc(taskWhy(x))}${ap ? ` · Appointment ${fmtDate(ap.start)} ${fmtTime(ap.start)}` : ''}</div></div>
+      <button class="btn sm primary" data-toggle="${x.id}">${ic('check')} Done</button><button class="btn sm" data-snooze="${x.id}">Later</button></div>`;
+    if (ap) return `<div class="card nextstep"><div class="ns-l">Next step</div><div class="grow"><div class="t">${ic('calendar', 'tiny')} ${esc(ap.title)} · ${fmtDate(ap.start)} ${fmtTime(ap.start)}</div><div class="m">Why: an appointment is scheduled. No task after it yet.</div></div><button class="btn sm" data-newtask data-pid="${p.id}">${ic('plus')} Task</button></div>`;
+    if (!openStage(p) || p.stage === 'Sphere') return '';
+    return `<div class="card nextstep none"><div class="ns-l">No next step</div><div class="grow"><div class="t">Nothing is scheduled for ${esc(p.firstName || fullName(p))}.</div><div class="m">Add a task, start a plan, or move them to Nurture so they are not forgotten.</div></div>
+      <button class="btn sm primary" data-newtask data-pid="${p.id}">${ic('plus')} Task</button><button class="btn sm" data-planfor="${p.id}">${ic('zap')} Plan</button>${p.stage !== 'Nurture' ? `<button class="btn sm" data-nurture="${p.id}">Nurture</button>` : ''}</div>`;
+  }
+
+  // ----- Gmail: pull sent and received mail onto timelines (only when you press the button) -----
+  const GS = { busy: false };
+  const flatMsgs = (r) => { const out = []; (r && Array.isArray(r.threads) ? r.threads : []).forEach((t) => (t && Array.isArray(t.messages) ? t.messages : []).forEach((m) => { if (m && m.id && m.sender) out.push(m); })); return out; };
+  function logMail(p, m) {
+    const when = new Date(m.date); if (isNaN(when)) return null;
+    const iso = when.toISOString(); const inbound = p.emails.some((e) => normEmail(e) === normEmail(m.sender));
+    const mine = S.events.filter((e) => e.personId === p.id && e.type === 'email');
+    if (mine.some((e) => e.gid === m.id)) return null;
+    const subj = String(m.subject || '').slice(0, 300);
+    const twin = !inbound && mine.find((e) => !e.gid && e.dir !== 'in' && (e.subject || '') === subj && Math.abs(new Date(e.date) - when) < 20 * 60000);
+    if (twin) { twin.gid = m.id; return null; }
+    const ev = { id: uid(), personId: p.id, type: 'email', dir: inbound ? 'in' : 'out', subject: subj, body: String(m.snippet || m.plaintextBody || '').slice(0, 1500), date: iso, gid: m.id, via: 'gmail-sync' };
+    S.events.push(ev);
+    if (inbound) { if (!p.lastReply || p.lastReply < iso) p.lastReply = iso; }
+    else if (!p.lastContacted || p.lastContacted < iso) { p.lastContacted = iso; if (p.stage === 'Lead') p.stage = 'Attempted Contact'; }
+    return ev;
+  }
+  function afterMail(people) {
+    const notes = [];
+    people.forEach((p) => { if (p.lastReply && (!p.lastContacted || p.lastReply > p.lastContacted) && p.lastReply !== p.replyHandled) { p.replyHandled = p.lastReply; const st = heardFrom(p, 'email'); notes.push(fullName(p) + (st.length ? ` (stopped ${st.join(', ')})` : '')); } });
+    return notes;
+  }
+  function gmailRun(btn, query, pageSize, match, done) {
+    if (GS.busy) return; GS.busy = true; const label = btn ? btn.innerHTML : ''; if (btn) { btn.disabled = true; btn.textContent = 'Checking Gmail'; }
+    const end = () => { GS.busy = false; if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = label; } };
+    CRM.tool('Gmail', 'search_threads', { query, pageSize, view: 'THREAD_VIEW_MINIMAL' }).then((r) => {
+      end(); let added = 0; const touched = new Set();
+      flatMsgs(r).forEach((m) => { const p = match(m); if (p && logMail(p, m)) { added++; touched.add(p); } });
+      const replied = afterMail([...touched]); if (added) save();
+      done(added, replied);
+    }, (e) => { end(); notice(CRM.toolError(e, 'Gmail')); });
+  }
+  function syncPersonMail(p, btn) {
+    if (!p.emails.length) { notice('Add an email address for this person first.'); return; }
+    const q = `newer_than:90d {${p.emails.map((e) => `from:${e} to:${e}`).join(' ')}}`;
+    gmailRun(btn, q, 30, () => p, (added, replied) => { if (route === 'person-' + p.id) render(); toast(added ? `${added} email${added === 1 ? '' : 's'} added to the timeline${replied.length ? '. They replied: a reply task was added' : ''}` : 'No new emails in the last 90 days'); });
+  }
+  function checkReplies(btn) {
+    const pool = S.people.filter((p) => openStage(p) && p.emails.length).sort((a, b) => lastActivity(b).localeCompare(lastActivity(a))).slice(0, 30);
+    if (!pool.length) { notice('No open leads or clients have an email address yet.'); return; }
+    const byMail = new Map(); pool.forEach((p) => p.emails.forEach((e) => byMail.set(normEmail(e), p)));
+    const q = `newer_than:14d {${pool.map((p) => p.emails.map((e) => `from:${e}`).join(' ')).join(' ')}}`;
+    gmailRun(btn, q, 50, (m) => byMail.get(normEmail(m.sender)), (added, replied) => { render(); if (!added) toast(`No new replies from your ${pool.length} most recent open contacts`); else notice(`${added} received email${added === 1 ? '' : 's'} added to timelines.${replied.length ? `\n\nWaiting on a reply from you:\n• ${replied.join('\n• ')}` : ''}`); });
+  }
+
+  // ----- relationships and merging -----
+  const REL = ['Spouse or partner', 'Co-buyer', 'Co-seller', 'Family', 'Company or LLC', 'Business partner', 'Referred by', 'Other'];
+  const relations = (p) => (p.relations || []).map((r) => ({ r, o: person(r.personId) })).filter((x) => x.o);
+  function relationsCard(p) {
+    const rel = relations(p);
+    return `<div class="card"><div class="card-h"><h2>Household and related</h2><div class="spacer"></div><button class="btn sm" data-addrel>${ic('plus')} Add</button></div>
+      ${rel.length ? rel.map(({ r, o }) => `<div class="row" data-open="${o.id}"><div class="avatar">${esc(initials(o))}</div><div class="grow"><div class="t">${esc(fullName(o))}</div><div class="m">${esc(r.label)}${o.prefContact ? ' · prefers ' + esc(o.prefContact.toLowerCase()) : ''}</div></div>${contactBtns(o)}<button class="icon-btn" data-rmrel="${esc(o.id)}" aria-label="Remove link" title="Remove link">${ic('x')}</button></div>`).join('') : '<div class="empty">No one linked. Add a spouse, co-buyer or company.</div>'}</div>`;
+  }
+  function addRelation(p) {
+    const others = S.people.filter((o) => o.id !== p.id && o.stage !== 'Trash' && !(p.relations || []).some((r) => r.personId === o.id)).sort((a, b) => fullName(a).localeCompare(fullName(b)));
+    if (!others.length) { notice('Add the other person to your CRM first, then link them here.'); return; }
+    modal({ title: 'Link a person to ' + fullName(p), submit: 'Link',
+      body: `<div class="form-grid"><div class="f full"><label>Person</label><select name="other">${opts(others.map((o) => ({ value: o.id, label: fullName(o) + (o.phones[0] ? ' · ' + fmtPhone(o.phones[0]) : o.emails[0] ? ' · ' + o.emails[0] : '') })), '')}</select></div>
+        <div class="f full"><label>They are ${esc(p.firstName || 'this person')}'s</label><select name="label">${opts(REL, REL[0])}</select></div></div>`,
+      onSubmit(f) { const o = person(f.other); if (!o) return false; p.relations = (p.relations || []).concat([{ personId: o.id, label: f.label }]); if (!(o.relations || []).some((r) => r.personId === p.id)) o.relations = (o.relations || []).concat([{ personId: p.id, label: ['Spouse or partner', 'Co-buyer', 'Co-seller', 'Family', 'Business partner'].includes(f.label) ? f.label : 'Related' }]); save(); render(); } });
+  }
+  function mergePeople(keep, gone) {
+    const uniq = (a) => [...new Set(a)];
+    keep.phones = uniq(keep.phones.concat(gone.phones).map(digits)).filter(Boolean); keep.emails = uniq(keep.emails.concat(gone.emails)); keep.tags = uniq(keep.tags.concat(gone.tags));
+    ['firstName', 'lastName', 'source', 'address', 'propertyType', 'priceMin', 'priceMax', 'areas', 'birthday', 'closeAnniversary', 'prefContact'].forEach((k) => { if (!keep[k] && gone[k]) keep[k] = gone[k]; });
+    if ((!keep.timeframe || keep.timeframe === 'Unknown') && gone.timeframe) keep.timeframe = gone.timeframe;
+    if (gone.background && gone.background !== keep.background) keep.background = [keep.background, gone.background].filter(Boolean).join('\n\n');
+    if (gone.created < keep.created) keep.created = gone.created;
+    ['lastContacted', 'lastReply'].forEach((k) => { if (gone[k] && (!keep[k] || gone[k] > keep[k])) keep[k] = gone[k]; });
+    (gone.plans || []).forEach((ap) => { if (!(keep.plans || []).some((x) => x.planId === ap.planId)) keep.plans = (keep.plans || []).concat([ap]); });
+    ['events', 'tasks', 'appts'].forEach((k) => S[k].forEach((x) => { if (x.personId === gone.id) x.personId = keep.id; }));
+    S.deals.forEach((d) => { if (d.personId === gone.id) d.personId = keep.id; if (Array.isArray(d.people)) { d.people.forEach((x) => { if (x.personId === gone.id) x.personId = keep.id; }); d.people = d.people.filter((x, i, a) => x.personId !== d.personId && a.findIndex((y) => y.personId === x.personId) === i); } });
+    S.people.forEach((o) => { if (Array.isArray(o.relations)) { o.relations.forEach((r) => { if (r.personId === gone.id) r.personId = keep.id; }); o.relations = o.relations.filter((r, i, a) => r.personId !== o.id && a.findIndex((y) => y.personId === r.personId) === i); } });
+    keep.relations = (keep.relations || []).concat(gone.relations || []).filter((r, i, a) => r.personId !== keep.id && r.personId !== gone.id && a.findIndex((y) => y.personId === r.personId) === i);
+    S.people = S.people.filter((o) => o.id !== gone.id);
+    logEvent(keep.id, 'system', `Merged with a duplicate record: ${fullName(gone)}${gone.source ? ' (source ' + gone.source + ')' : ''}`);
+  }
+  function confirmMerge(keep, gone, after) {
+    const n = (k) => S[k].filter((x) => x.personId === gone.id).length;
+    ask(`Merge "${fullName(gone)}" into "${fullName(keep)}"?\n\n${fullName(keep)} keeps their own details and gains any phone, email, tag or detail they are missing, plus ${n('events')} timeline entries, ${n('tasks')} tasks, ${n('appts')} appointments and ${S.deals.filter((d) => d.personId === gone.id).length} deals.\n\nThe other record is then removed. This cannot be undone, so download a backup first if you are unsure.`, { ok: 'Merge', danger: true }).then((ok) => { if (!ok) return; mergePeople(keep, gone); save(); toast('Records merged'); if (after) after(); else go('person-' + keep.id); });
+  }
+  function mergeFlow(p) {
+    const others = S.people.filter((o) => o.id !== p.id).sort((a, b) => fullName(a).localeCompare(fullName(b)));
+    if (!others.length) { notice('There is no one else to merge with.'); return; }
+    const dup = dupesOf(p)[0];
+    modal({ title: 'Merge a duplicate into ' + fullName(p), submit: 'Review merge',
+      body: `<p class="sub lead">Pick the duplicate record. Everything on it moves onto ${esc(fullName(p))}.</p><div class="f"><label>Duplicate record</label><select name="other">${opts(others.map((o) => ({ value: o.id, label: `${fullName(o)}${o.phones[0] ? ' · ' + fmtPhone(o.phones[0]) : ''}${o.emails[0] ? ' · ' + o.emails[0] : ''}` })), dup ? dup.id : '')}</select></div>`,
+      onSubmit(f) { const o = person(f.other); if (o) setTimeout(() => confirmMerge(p, o), 0); } });
+  }
+  const nameKey = (p) => (p.firstName && p.lastName ? (p.firstName + ' ' + p.lastName).toLowerCase().replace(/\s+/g, ' ').trim() : '');
+  const sharesContact = (a, b) => a.emails.some((e) => b.emails.some((x) => normEmail(x) === normEmail(e))) || a.phones.some((ph) => b.phones.some((x) => digits(x).slice(-10) === digits(ph).slice(-10) && digits(ph).length >= 10));
+  const dupesOf = (p) => S.people.filter((o) => o.id !== p.id && (sharesContact(p, o) || (nameKey(p) && nameKey(p) === nameKey(o))));
+  function dupPairs() {
+    const out = []; const seen = new Set();
+    S.people.forEach((a) => dupesOf(a).forEach((b) => { const k = [a.id, b.id].sort().join('|'); if (seen.has(k)) return; seen.add(k); out.push({ a, b, why: sharesContact(a, b) ? 'Same phone or email' : 'Same name' }); }));
+    return out;
+  }
+  function dupFlow() {
+    const pairs = dupPairs();
+    if (!pairs.length) { notice('No duplicates found. Checked for matching phone numbers, emails and full names.'); return; }
+    const desc = (p) => `<b>${esc(fullName(p))}</b><div class="m">${esc([p.phones[0] ? fmtPhone(p.phones[0]) : '', p.emails[0] || '', p.source || '', 'added ' + fmtDate(localDay(p.created))].filter(Boolean).join(' · '))}</div>`;
+    const m = modal({ title: `Possible duplicates (${pairs.length})`, wide: true, submit: '',
+      body: `<p class="sub lead">Choose which record to keep. The other one is merged into it.</p>${pairs.slice(0, 40).map((x, i) => `<div class="dup"><div class="grow">${desc(x.a)}</div><div class="grow">${desc(x.b)}</div><div class="dup-a"><span class="badge">${x.why}</span><button type="button" class="btn sm" data-keep="${i}:a">Keep first</button><button type="button" class="btn sm" data-keep="${i}:b">Keep second</button></div></div>`).join('')}`,
+      onOpen(form) { $$('[data-keep]', form).forEach((b) => b.onclick = () => { const [i, side] = b.dataset.keep.split(':'); const x = pairs[Number(i)]; m.close(); confirmMerge(side === 'a' ? x.a : x.b, side === 'a' ? x.b : x.a, () => { render(); if (dupPairs().length) dupFlow(); }); }); } });
+  }
+
+  // ----- quick lead capture (phone) -----
+  function quickLead() {
+    const s = S.settings;
+    const m = modal({ title: 'Quick lead', submit: 'Save lead',
+      body: `<div class="form-grid"><div class="f full"><label>Name</label><input name="name" autocomplete="off" autocapitalize="words" placeholder="First and last"></div>
+        <div class="f"><label>Phone</label><input name="phone" inputmode="tel" autocomplete="off"></div><div class="f"><label>Email</label><input name="email" inputmode="email" autocomplete="off" autocapitalize="none"></div>
+        <div class="f"><label>Where from</label><select name="source">${opts(s.sources, s.sources.includes('Sign Call') ? 'Sign Call' : s.sources[0])}</select></div>
+        <div class="f"><label>Follow up</label><select name="follow">${opts([{ value: 'plan', label: s.newLeadPlanId && S.plans.some((x) => x.id === s.newLeadPlanId) ? 'Start my new-lead plan' : 'Call tomorrow' }, { value: 'today', label: 'Call today' }, { value: 'none', label: 'Nothing yet' }], 'plan')}</select></div>
+        <div class="f full"><label>Note</label><textarea name="note" class="short" placeholder="What they want. Use your keyboard's microphone to dictate."></textarea></div></div>
+        <button type="button" class="btn sm ghost" id="fullForm">More fields</button>`,
+      onOpen(form) { $('#fullForm', form).onclick = () => { const f = Object.fromEntries(new FormData(form).entries()); const parts = f.name.trim().split(/\s+/).filter(Boolean); m.close(); addPerson({ firstName: parts.shift() || '', lastName: parts.join(' '), phones: f.phone ? [digits(f.phone)] : [], emails: f.email ? [f.email.trim().toLowerCase()] : [], tags: [], stage: 'Lead', source: f.source, background: f.note }); }; },
+      onSubmit(f) {
+        if (!f.name.trim() && !f.phone.trim() && !f.email.trim()) { toast('Enter a name, phone or email'); return false; }
+        const parts = f.name.trim().split(/\s+/).filter(Boolean);
+        const p = { id: uid(), firstName: parts.shift() || '', lastName: parts.join(' '), phones: f.phone.trim() ? [digits(f.phone)] : [], emails: f.email.trim() ? [f.email.trim().toLowerCase()] : [], tags: [], plans: [], stage: 'Lead', source: f.source, timeframe: 'Unknown', address: '', propertyType: '', priceMin: '', priceMax: '', areas: '', birthday: '', closeAnniversary: '', background: '', created: new Date().toISOString(), lastContacted: null };
+        const dup = dupesOf(p).find((o) => sharesContact(p, o));
+        if (dup) { setTimeout(() => ask(`${fullName(dup)} already has this phone or email.`, { choices: [{ label: 'Open ' + fullName(dup), value: 'open' }, { label: 'Add note to ' + fullName(dup), value: 'note' }] }).then((c) => { if (!c) return; if (c === 'note' && f.note.trim()) { logEvent(dup.id, 'note', f.note.trim()); save(); } go('person-' + dup.id); }), 0); return; }
+        S.people.push(p); logEvent(p.id, 'system', `Person added. Source: ${p.source}`); if (f.note.trim()) logEvent(p.id, 'note', f.note.trim());
+        const planOk = s.newLeadPlanId && S.plans.some((x) => x.id === s.newLeadPlanId);
+        if (f.follow === 'plan' && planOk) applyPlan(p.id, s.newLeadPlanId);
+        else if (f.follow !== 'none') S.tasks.push({ id: uid(), personId: p.id, title: 'Call new lead', type: 'Call', due: f.follow === 'today' ? todayStr() : addDays(todayStr(), 1), done: false, why: 'Set when you added this lead' });
+        S.settings.onboarded = true; save(); toast(`Added <b>${esc(fullName(p))}</b>`); go('person-' + p.id);
+      } });
+  }
+
+  // ----- deal: people, communication and checklist -----
+  const ROLES = ['Buyer', 'Co-buyer', 'Seller', 'Co-seller', 'Spouse or partner', 'Company or LLC', 'Lender', 'Title or closing', 'Other agent', 'Inspector', 'Other'];
+  const dealPeople = (d) => { const out = []; const a = person(d.personId); if (a) out.push({ p: a, role: 'Primary contact', primary: true }); (d.people || []).forEach((x) => { const p = person(x.personId); if (p && p.id !== d.personId) out.push({ p, role: x.role }); }); return out; };
+  const dealsOf = (pid) => S.deals.filter((d) => d.personId === pid || (d.people || []).some((x) => x.personId === pid));
+  const CHECKLISTS = {
+    Buyer: [['Buyer representation agreement signed'], ['Pre-approval letter or proof of funds on file'], ['Offer accepted and Binding Agreement Date recorded'], ['Earnest money delivered', 'earnest'], ['Loan application made and Seller notified', 'financing'], ['Home inspection scheduled and completed', 'inspection'], ['Repair list sent and resolution agreed', 'resolution'], ['Appraisal ordered and received', 'appraisal'], ['Title work ordered with the closing company'], ['Survey ordered, if the buyer wants one'], ['Septic or well inspection, if the property has them'], ['Homeowner insurance bound'], ['Clear to close from the lender'], ['Final inspection', 'finalinsp'], ['Closing', 'closing'], ['Keys and possession', 'possession']],
+    Seller: [['Listing agreement signed'], ['Property condition disclosure completed'], ['Photos done and listing live'], ['Offer accepted and Binding Agreement Date recorded'], ['Earnest money receipt confirmed', 'earnest'], ['Inspection access arranged', 'inspection'], ['Repair request answered', 'resolution'], ['Appraiser access arranged', 'appraisal'], ['Payoff and lien information sent to the closing company'], ['HOA information and payoff, if any'], ['Agreed repairs completed with receipts'], ['Utilities transfer planned'], ['Closing', 'closing'], ['Possession handed over', 'possession']],
+    Land: [['Offer accepted and Binding Agreement Date recorded'], ['Earnest money delivered', 'earnest'], ['Feasibility study period', 'feasibility'], ['Survey ordered and corners marked'], ['Soil test and septic permit', 'septic'], ['Road access and easements verified'], ['Utilities confirmed: power, water, internet'], ['Restrictions, zoning and HOA rules checked'], ['Building permit, if the sale depends on it', 'permit'], ['Well test, if there is a well', 'well'], ['Title work ordered with the closing company'], ['Financing or proof of funds', 'financing'], ['Closing', 'closing'], ['Possession', 'possession']],
+    'STR investor': [['Offer accepted and Binding Agreement Date recorded'], ['Earnest money delivered', 'earnest'], ['Short-term rental allowed: zoning, HOA and city or county rules verified'], ['Rental history and income statements received'], ['Future bookings and how they transfer reviewed'], ['Furnishings list or bill of sale agreed'], ['Inspection, including hot tub and systems', 'inspection'], ['Septic permit bedroom count checked against advertised occupancy', 'septic'], ['Repair list sent and resolution agreed', 'resolution'], ['Insurance quote for short-term rental use'], ['Property manager or self-management plan chosen'], ['Appraisal ordered and received', 'appraisal'], ['Financing in place', 'financing'], ['Business license, permit and lodging tax accounts planned'], ['Closing', 'closing'], ['Possession, lock codes and listing accounts handed over', 'possession']],
+  };
+  const guessList = (d) => (/land|lot/i.test(d.type || '') ? 'Land' : /str|invest/i.test(d.type || '') ? 'STR investor' : /sell/i.test(d.type || '') ? 'Seller' : 'Buyer');
+  function dealExtras(d) {
+    const ppl = dealPeople(d); const ids = new Set(ppl.map((x) => x.p.id));
+    const comm = S.events.filter((e) => ids.has(e.personId) && ['call', 'text', 'email', 'note', 'appt'].includes(e.type)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+    const cl = Array.isArray(d.checklist) ? d.checklist : null; const done = cl ? cl.filter((x) => x.done).length : 0;
+    const link = (x) => { if (!x.key || !d.ct || !Array.isArray(d.ct.items)) return ''; const it = d.ct.items.find((y) => y.key === x.key); if (!it) return ''; const s = ctState(d, it); const due = it.status === 'confirmed' ? it.confirmedDue : s.r.due; return ` <span class="badge ${s.badge[1]}">${s.badge[0]}</span>${due && it.status !== 'waived' && it.status !== 'done' ? ` <span class="m">${esc(fmtDue(due, d.ct.tz))}</span>` : ''}`; };
+    return `<div class="grid g-2">
+      <div class="card"><div class="card-h"><h2>People on this deal</h2><div class="spacer"></div><button class="btn sm" data-adddp>${ic('plus')} Add person</button></div>
+        ${ppl.length ? ppl.map(({ p, role, primary }) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${esc(role)}${p.prefContact ? ' · prefers ' + esc(p.prefContact.toLowerCase()) : ''}</div></div>${contactBtns(p)}${primary ? '' : `<button class="icon-btn" data-rmdp="${esc(p.id)}" aria-label="Remove from deal" title="Remove from deal">${ic('x')}</button>`}</div>`).join('') : '<div class="empty">No one linked. Use Edit deal to pick the main contact.</div>'}</div>
+      <div class="card"><div class="card-h"><h2>Recent communication</h2><span class="sub">Everyone on this deal</span></div>
+        ${comm.length ? comm.map((e) => { const p = person(e.personId); return `<div class="row" data-open="${p.id}"><span class="ev-ico ${esc(e.type)} sm">${ic(evIcon[e.type] || 'note')}</span><div class="grow"><div class="t reg"><b>${esc(fullName(p))}</b>: ${esc(((e.dir === 'in' ? 'Received. ' : '') + (e.outcome ? e.outcome + '. ' : '') + (e.subject ? e.subject + '. ' : '') + (e.body || '')).slice(0, 110))}</div><div class="m">${evLabel[e.type]} · ${ago(e.date)}</div></div></div>`; }).join('') : '<div class="empty">No calls, texts, emails or notes logged for these people yet.</div>'}</div></div>
+      <div class="card"><div class="card-h"><h2>Checklist</h2>${cl ? `<span class="sub">${done} of ${cl.length} done</span>` : ''}<div class="spacer"></div>${cl ? `<button class="btn sm" data-addcl>${ic('plus')} Add item</button>` : ''}</div>
+        ${cl ? (cl.map((x) => `<div class="row cl ${x.done ? 'done' : ''}"><button class="check ${x.done ? 'on' : ''}" data-cl="${esc(x.id)}" aria-label="${x.done ? 'Mark not done' : 'Mark done'}">${x.done ? ic('check') : ''}</button><div class="grow"><div class="t reg">${esc(x.title)}${link(x)}</div>${x.done && x.doneAt ? `<div class="m">Done ${fmtDate(localDay(x.doneAt))}</div>` : ''}</div><button class="icon-btn" data-rmcl="${esc(x.id)}" aria-label="Remove item" title="Remove">${ic('x')}</button></div>`).join('') || '<div class="empty">No items.</div>')
+        : `<div class="card-b"><p class="sub lead">Start from a reusable checklist, then add or remove items for this property. Items tied to a contract deadline show that deadline's status from the Contract Timeline below.</p><div class="btn-row">${Object.keys(CHECKLISTS).map((k) => `<button class="btn ${k === guessList(d) ? 'primary' : ''}" data-startcl="${esc(k)}">${esc(k)}</button>`).join('')}</div></div>`}</div>`;
+  }
+  function wireDealExtras(d) {
+    const v = view(); const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(b); });
+    on('[data-startcl]', (b) => { d.checklist = CHECKLISTS[b.dataset.startcl].map(([title, key]) => ({ id: uid(), title, key: key || '', done: false })); save(); render(); });
+    on('[data-cl]', (b) => { const x = d.checklist.find((y) => y.id === b.dataset.cl); x.done = !x.done; x.doneAt = x.done ? new Date().toISOString() : ''; save(); render(); });
+    on('[data-rmcl]', (b) => { d.checklist = d.checklist.filter((y) => y.id !== b.dataset.rmcl); save(); render(); });
+    on('[data-addcl]', () => ask('Add a checklist item:', { input: true, ok: 'Add', placeholder: 'For example: Order survey' }).then((t) => { if (t) { d.checklist.push({ id: uid(), title: t, key: '', done: false }); save(); render(); } }));
+    on('[data-rmdp]', (b) => { d.people = (d.people || []).filter((x) => x.personId !== b.dataset.rmdp); save(); render(); });
+    on('[data-adddp]', () => {
+      const have = new Set(dealPeople(d).map((x) => x.p.id)); const others = S.people.filter((o) => !have.has(o.id) && o.stage !== 'Trash').sort((a, b) => fullName(a).localeCompare(fullName(b)));
+      if (!others.length) { notice('Everyone in your CRM is already on this deal. Add the person to your CRM first.'); return; }
+      const main = person(d.personId); const sug = main ? relations(main).map((x) => x.o.id).find((id) => !have.has(id)) : '';
+      modal({ title: 'Add a person to this deal', submit: 'Add',
+        body: `<div class="form-grid"><div class="f full"><label>Person</label><select name="pid">${opts(others.map((o) => ({ value: o.id, label: fullName(o) })), sug || '')}</select></div><div class="f full"><label>Role</label><select name="role">${opts(ROLES, /sell/i.test(d.type || '') ? 'Co-seller' : 'Co-buyer')}</select></div></div>`,
+        onSubmit(f) { if (!person(f.pid)) return false; if (!d.personId) d.personId = f.pid; else d.people = (d.people || []).concat([{ personId: f.pid, role: f.role }]); save(); render(); } });
+    });
+  }
+
   // ---------- search / jump box ----------
   function setupSearch() {
     const inp = $('#globalSearch'); const box = $('#searchResults'); let idx = 0; let items = [];
@@ -1856,6 +2117,8 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const sn = el.closest('[data-snooze]'); if (sn) { snoozeTask(sn.dataset.snooze); return; }
     const nt = el.closest('[data-newtask]'); if (nt) { editTask(null, nt.dataset.pid ? { personId: nt.dataset.pid } : {}); return; }
     const na = el.closest('[data-newappt]'); if (na) { editAppt(null, na.dataset.pid ? { personId: na.dataset.pid } : {}); return; }
+    const pf = el.closest('[data-planfor]'); if (pf) { const p = person(pf.dataset.planfor); if (p) pickPlan(p); return; }
+    const nu = el.closest('[data-nurture]'); if (nu) { const p = person(nu.dataset.nurture); if (p) toNurture(p); return; }
     const nd = el.closest('[data-newdeal]'); if (nd) { const p = person(nd.dataset.pid); editDeal(null, p ? { personId: p.id, name: fullName(p) + ': ' } : {}); return; }
     if (el.closest('button, input, select, textarea, label, summary, a')) return;
     const et = el.closest('[data-edittask]'); if (et) { const x = S.tasks.find((y) => y.id === et.dataset.edittask); if (x) editTask(x); return; }
@@ -1872,7 +2135,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   $('#tabbar').innerHTML = PAGES.filter(([id]) => ['home', 'people', 'tasks', 'deals'].includes(id)).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('') + `<button id="moreBtn" type="button">${ic('more')}<span>More</span></button>`;
   $('#addPersonBtn').innerHTML = `${ic('plus')}<span class="hide-sm">Add Person</span>`;
   $('#quickTaskBtn').innerHTML = `${ic('plus')}<span>Task</span>`;
-  $('#addPersonBtn').onclick = () => addPerson();
+  $('#addPersonBtn').onclick = () => (window.matchMedia('(max-width: 800px)').matches ? quickLead() : addPerson());
   $('#quickTaskBtn').onclick = () => editTask(null, route.startsWith('person-') ? { personId: route.slice(7) } : {});
   const drawer = (open) => { $('#sidebar').classList.toggle('open', open); $('#scrim').classList.toggle('hidden', !open); };
   $('#moreBtn').onclick = () => drawer(!$('#sidebar').classList.contains('open'));

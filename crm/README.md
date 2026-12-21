@@ -29,6 +29,18 @@ text / email composer and timeline, tasks with snooze and undo, calendar, drag-a
 reports, action plans, templates, CSV import and export, JSON backup and restore, jump search and
 keyboard shortcuts (`/`, `N`, `T`, `G` then a letter, `J` / `K`).
 
+## Follow-up, communication and relationships
+
+- **Home** leads with who needs a response: new leads, tasks due, appointments today and open contacts with no next step. Each row has call, text, email, add task and start plan. Saved views: New leads today, No contact in 7 days, Active buyers, Past clients to check in with.
+- **Next step** banner on every person shows the next task and why it is due (which plan step, a reply, a missed call).
+- **Gmail on the timeline** (in Claude only): "Get emails from Gmail" on a person and "Check Gmail for replies" on Home log sent and received mail on the right person, without duplicates. A reply adds a "Reply to ..." task. It runs when you press the button, not in the background.
+- **Calls:** outcomes include "Missed Their Call", which adds a call-back task.
+- **Action plans** stop when the person replies or reaches a stage you choose, can be snoozed 7 days, and "Nurture" switches a person to the long-term plan.
+- **Deals:** several people per deal with roles, one communication feed for everyone on the deal, and reusable Buyer, Seller, Land and STR investor checklists whose items link to Contract Timeline deadlines.
+- **Household and related** people on each person, a preferred contact method, "Find duplicates" in Settings and a merge tool that keeps timelines, tasks and deals.
+- **Safeguards:** a reminder when the last backup is over 7 days old, and "Test a backup file" to check a backup opens before you need it.
+- **Phone:** the + button opens a short add-lead form.
+
 ## Contract Timeline
 
 Open a deal from the Deals board to get its Contract Timeline. Dotloop stays the source of truth: the CRM keeps a link to the loop and never reads from or writes to Dotloop, sends a notice, or contacts anyone.
@@ -44,6 +56,7 @@ This is a tracking aid, not legal advice. Check every date against the signed do
 
 ## Limits
 
+- Calls and texts made on your phone are not logged automatically; there is no phone or texting integration.
 - Texts are sent from your phone's messaging app; the CRM copies the message and logs it.
 - Leads are not captured automatically. In Claude, the Lead Inbox lists recent Gmail messages and
   adds the ones you choose.
