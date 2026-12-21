@@ -1209,8 +1209,8 @@
     on('[data-import]', importCSV); on('[data-export]', () => exportCSV(S.people));
     on('[data-rmsample]', removeSampleFlow);
     on('[data-sample]', () => { CRM.start(true); toast('Sample data added'); render(); });
-    on('[data-clearall]', () => ask('Erase ALL people, tasks, appointments, deals and history? Your settings, templates and action plans are kept. This cannot be undone, so download a backup first if you are unsure.', { ok: 'Erase everything', danger: true }).then((ok) => {
-      if (!ok) return; ['people', 'events', 'tasks', 'appts', 'deals', 'smartLists'].forEach((k) => { S[k] = []; }); save(); toast('Everything erased'); render();
+    on('[data-clearall]', () => ask('Erase ALL people, tasks, appointments, deals, properties and history? Your settings, templates and action plans are kept. This cannot be undone, so download a backup first if you are unsure.', { ok: 'Erase everything', danger: true }).then((ok) => {
+      if (!ok) return; ['people', 'events', 'tasks', 'appts', 'deals', 'properties', 'smartLists'].forEach((k) => { S[k] = []; }); save(); toast('Everything erased'); render();
     }));
   }
 
@@ -2043,15 +2043,15 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   function dealExtras(d) {
     const ppl = dealPeople(d); const ids = new Set(ppl.map((x) => x.p.id));
     const comm = S.events.filter((e) => ids.has(e.personId) && ['call', 'text', 'email', 'note', 'appt'].includes(e.type)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
-    const cl = Array.isArray(d.checklist) ? d.checklist : null; const done = cl ? cl.filter((x) => clState(x) === 'done').length : 0; const clN = cl ? cl.filter((x) => clState(x) !== 'na').length : 0;
+    const cl = Array.isArray(d.checklist) ? d.checklist : null; const done = cl ? cl.filter((x) => clState(x) === 'done').length : 0; const clN = cl ? cl.filter((x) => clState(x) !== 'na').length : 0; const clSum = cl ? clSummary(d) : '';
     const link = (x) => { if (!x.key || !d.ct || !Array.isArray(d.ct.items)) return ''; const it = d.ct.items.find((y) => y.key === x.key); if (!it) return ''; const s = ctState(d, it); const due = it.status === 'confirmed' ? it.confirmedDue : s.r.due; return ` <span class="badge ${s.badge[1]}">${s.badge[0]}</span>${due && it.status !== 'waived' && it.status !== 'done' ? ` <span class="m">${esc(fmtDue(due, d.ct.tz))}</span>` : ''}`; };
     return `<div class="grid g-2">
       <div class="card"><div class="card-h"><h2>People on this deal</h2><div class="spacer"></div><button class="btn sm" data-adddp>${ic('plus')} Add person</button></div>
         ${ppl.length ? ppl.map(({ p, role, primary }) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${esc(role)}${p.prefContact ? ' · prefers ' + esc(p.prefContact.toLowerCase()) : ''}</div></div>${contactBtns(p)}${primary ? '' : `<button class="icon-btn" data-rmdp="${esc(p.id)}" aria-label="Remove from deal" title="Remove from deal">${ic('x')}</button>`}</div>`).join('') : '<div class="empty">No one linked. Use Edit deal to pick the main contact.</div>'}</div>
       <div class="card"><div class="card-h"><h2>Recent communication</h2><span class="sub">Everyone on this deal</span></div>
         ${comm.length ? comm.map((e) => { const p = person(e.personId); return `<div class="row" data-open="${p.id}"><span class="ev-ico ${esc(e.type)} sm">${ic(evIcon[e.type] || 'note')}</span><div class="grow"><div class="t reg"><b>${esc(fullName(p))}</b>: ${esc(((e.dir === 'in' ? 'Received. ' : '') + (e.outcome ? e.outcome + '. ' : '') + (e.subject ? e.subject + '. ' : '') + (e.body || '')).slice(0, 110))}</div><div class="m">${evLabel[e.type]} · ${ago(e.date)}</div></div></div>`; }).join('') : '<div class="empty">No calls, texts, emails or notes logged for these people yet.</div>'}</div></div>
-      <div class="card"><div class="card-h"><h2>Checklist</h2>${cl ? `<span class="sub">${done} of ${clN} done</span>` : ''}<div class="spacer"></div>${cl ? `<button class="btn sm" data-addcl>${ic('plus')} Add item</button>` : ''}</div>
-        ${cl ? (cl.map((x) => { const st = clState(x); const meta = clMeta(d, x); return `<div class="row cl ${st === 'done' || st === 'na' ? 'done' : ''}" data-editcl="${esc(x.id)}"><button class="check ${st === 'done' ? 'on' : ''}" data-cl="${esc(x.id)}" aria-label="${st === 'done' ? 'Mark not done' : 'Mark done'}">${st === 'done' ? ic('check') : ''}</button><div class="grow"><div class="t reg">${esc(x.title)}${st === 'waiting' ? ' <span class="badge gold">Waiting</span>' : ''}${link(x)}</div>${meta ? `<div class="m cl-m">${meta}</div>` : ''}</div><button class="icon-btn" data-editcl="${esc(x.id)}" aria-label="Edit item" title="Edit">${ic('edit')}</button></div>`; }).join('') || '<div class="empty">No items.</div>')
+      <div class="card"><div class="card-h"><h2>Checklist</h2>${cl ? `<span class="sub">${done} of ${clN} done</span>${clSum}` : ''}<div class="spacer"></div>${cl ? `<button class="btn sm" data-addcl>${ic('plus')} Add item</button>` : ''}</div>
+        ${cl ? (cl.map((x) => { const st = clState(x); const meta = clMeta(d, x); return `<div class="row cl ${st === 'done' || st === 'na' ? 'done' : ''}" data-editcl="${esc(x.id)}"><button class="check ${st === 'done' ? 'on' : ''}" data-cl="${esc(x.id)}" aria-label="${st === 'done' ? 'Mark not done' : 'Mark done'}">${st === 'done' ? ic('check') : ''}</button><div class="grow"><div class="t reg">${esc(x.title)}${clLate(d, x) && !link(x) ? ' <span class="badge red">Overdue</span>' : ''}${st === 'waiting' ? ' <span class="badge gold">Waiting</span>' : ''}${link(x)}</div>${meta ? `<div class="m cl-m">${meta}</div>` : ''}</div><button class="icon-btn" data-editcl="${esc(x.id)}" aria-label="Edit item" title="Edit">${ic('edit')}</button></div>`; }).join('') || '<div class="empty">No items.</div>')
         : `<div class="card-b"><p class="sub lead">Start from a reusable checklist, then change it for this property. Each item can carry who is responsible, a status, a document and a note. Items tied to a contract deadline show that deadline's status and source from the Contract Timeline below. Edit the lists themselves in Settings.</p><div class="btn-row">${Object.keys(checklists()).map((k) => `<button class="btn ${k === guessList(d) ? 'primary' : ''}" data-startcl="${esc(k)}">${esc(k)}</button>`).join('')}</div></div>`}</div>`;
   }
   function wireDealExtras(d) {
@@ -2196,34 +2196,53 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       description: [`Due ${fmtDue(due, d.ct.tz)}.`, it.owes ? `${it.owes} owes it.` : '', [doc ? doc.name : '', it.section || ''].filter(Boolean).join(', '), 'From Mendoza CRM. You confirmed this date; check it against the signed contract in Dotloop.'].filter(Boolean).join('\n'),
       overrideReminders: [{ method: 'email', minutes: 4320 }, { method: 'email', minutes: 1440 }, { method: 'popup', minutes: 1440 }, { method: 'popup', minutes: 0 }] };
   }
+  const DEV = uid();
+  const ctItem = (dealId, itemId) => { const d = S.deals.find((x) => x.id === dealId); const it = d && d.ct && Array.isArray(d.ct.items) ? d.ct.items.find((x) => x.id === itemId) : null; return it ? { d, it } : null; };
+  // A claim that never got an answer (the page closed or the connection dropped mid-call) cannot be trusted either way.
+  const gcalLost = (g) => !!g && !g.id && !g.noid && !g.unsure && Date.now() - (g.t || 0) > 120000;
   function reminderJobs() {
     const jobs = [];
     S.deals.forEach((d) => { if (!d.ct || !Array.isArray(d.ct.items) || d.ct.example || d.sample) return; d.ct.items.forEach((it) => {
       const live = it.status === 'confirmed' && it.confirmedDue && it.confirmedDue >= D.nowIn(d.ct.tz); const g = it.gcal;
+      if (g && (g.unsure || gcalLost(g))) return;
+      if (g && !g.id && !g.noid) return; // another device, or this one, is adding it right now
       if (live && !g) jobs.push({ d, it, op: 'create' });
-      else if (live && g && g.due !== it.confirmedDue && !g.unsure) jobs.push({ d, it, op: g.id ? 'move' : 'create', stale: !g.id });
-      else if (g && g.id && !g.closed && (it.status === 'done' || it.status === 'waived' || it.status === 'proposed')) jobs.push({ d, it, op: 'close' });
+      else if (live && g.id && (g.due !== it.confirmedDue || g.closed)) jobs.push({ d, it, op: 'move' });
+      else if (live && g.noid && g.due !== it.confirmedDue) jobs.push({ d, it, op: 'create', stale: true });
+      else if (!live && g && g.id && !g.closed && (it.status === 'done' || it.status === 'waived' || it.status === 'proposed')) jobs.push({ d, it, op: 'close' });
     }); });
     return jobs;
   }
   const remindersOn = () => !!S.settings.calReminders && has.calendar;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   function runReminders(manual) {
     if (REM.busy || !has.calendar || (!manual && (!S.settings.calReminders || !ST.ready || (REM.cool && Date.now() - REM.cool < 10 * 60000)))) return Promise.resolve(0);
     const jobs = reminderJobs().slice(0, 25); if (!jobs.length) { if (manual) toast('Google Calendar already has every confirmed deadline'); return Promise.resolve(0); }
     REM.busy = true; let ok = 0; let fail = ''; const stale = [];
+    // Claim every new reminder first, then wait for the claims to reach the cloud and for any other device's
+    // claims to arrive, so two open devices cannot both add the same event.
+    const creates = jobs.filter((j) => j.op === 'create'); creates.forEach((j) => { j.it.gcal = { id: '', due: j.it.confirmedDue, t: Date.now(), by: DEV }; });
+    if (creates.length) save();
     const step = (i) => {
       if (i >= jobs.length || fail) return Promise.resolve();
-      const { d, it, op } = jobs[i]; let call;
-      if (op === 'create') { if (jobs[i].stale) stale.push(it.name); it.gcal = { id: '', due: it.confirmedDue, at: nowStamp() }; save(); call = CRM.tool('Google Calendar', 'create_event', reminderInput(d, it)).then((r) => { it.gcal.id = eventId(r); }); }
-      else if (op === 'move') { const inp = reminderInput(d, it); call = CRM.tool('Google Calendar', 'update_event', { eventId: it.gcal.id, summary: inp.summary, description: inp.description, startTime: inp.startTime, endTime: inp.endTime, timeZone: inp.timeZone, overrideReminders: inp.overrideReminders }).then(() => { it.gcal.due = it.confirmedDue; itHist(it, 'Google Calendar reminder moved to the new date'); }); }
-      else call = CRM.tool('Google Calendar', 'update_event', { eventId: it.gcal.id, summary: `${it.status === 'done' ? 'Done' : it.status === 'waived' ? 'Waived' : 'Not confirmed'}: ${it.name} · ${d.name}`.slice(0, 250), useDefaultReminders: false, overrideReminders: [] }).then(() => { it.gcal.closed = true; });
-      return call.then(() => { ok++; save(); return step(i + 1); }, (e) => {
-        if (op === 'create') { if (CRM.uncertain(e)) { it.gcal.unsure = true; } else delete it.gcal; }
+      const dId = jobs[i].d.id; const iId = jobs[i].it.id; const op = jobs[i].op; const cur = () => ctItem(dId, iId); let call;
+      const c0 = cur(); if (!c0) return step(i + 1);
+      if (op === 'create') {
+        const due = c0.it.confirmedDue;
+        call = Promise.resolve().then(() => {
+          const c = cur(); if (!c || !c.it.gcal || c.it.gcal.by !== DEV || c.it.gcal.id || c.it.status !== 'confirmed' || c.it.confirmedDue !== due) return 'skip';
+          return CRM.tool('Google Calendar', 'create_event', reminderInput(c.d, c.it)).then((r) => { const n = cur(); if (!n) return; const id = eventId(r); n.it.gcal = Object.assign({}, n.it.gcal, { id, due, by: DEV }); if (!id) n.it.gcal.noid = true; if (jobs[i].stale) stale.push(n.it.name); });
+        });
+      } else if (op === 'move') { const inp = reminderInput(c0.d, c0.it); const due = c0.it.confirmedDue; call = CRM.tool('Google Calendar', 'update_event', { eventId: c0.it.gcal.id, summary: inp.summary, description: inp.description, startTime: inp.startTime, endTime: inp.endTime, timeZone: inp.timeZone, overrideReminders: inp.overrideReminders }).then(() => { const n = cur(); if (!n || !n.it.gcal) return; n.it.gcal.due = due; delete n.it.gcal.closed; itHist(n.it, 'Google Calendar reminder set to the confirmed date'); }); }
+      else call = CRM.tool('Google Calendar', 'update_event', { eventId: c0.it.gcal.id, summary: `${c0.it.status === 'done' ? 'Done' : c0.it.status === 'waived' ? 'Waived' : 'Not confirmed'}: ${c0.it.name} · ${c0.d.name}`.slice(0, 250), useDefaultReminders: false, overrideReminders: [] }).then(() => { const n = cur(); if (n && n.it.gcal) n.it.gcal.closed = true; });
+      return call.then((r) => { if (r !== 'skip') { ok++; save(); } return step(i + 1); }, (e) => {
+        const n = cur();
+        if (op === 'create' && n && n.it.gcal && n.it.gcal.by === DEV && !n.it.gcal.id) { if (CRM.uncertain(e)) n.it.gcal.unsure = true; else delete n.it.gcal; }
         REM.cool = Date.now();
         fail = CRM.uncertain(e) ? 'Google Calendar did not confirm one reminder. Check your calendar before trying again.' : CRM.toolError(e, 'Google Calendar'); save();
       });
     };
-    return step(0).then(() => {
+    return pause(creates.length && ST.mode === 'cloud' ? 3500 : 0).then(() => step(0)).then(() => {
       REM.busy = false; softRender();
       if (ok) toast(`${ok} deadline reminder${ok === 1 ? '' : 's'} updated in Google Calendar`);
       if (stale.length) notice(`A new calendar reminder was made for: ${stale.join(', ')}.\n\nThe earlier reminder for the old date could not be moved. Delete it in Google Calendar.`);
@@ -2234,7 +2253,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   function remindersSoon() { if (!remindersOn() || (REM.cool && Date.now() - REM.cool < 10 * 60000)) return; clearTimeout(REM.timer); REM.timer = setTimeout(() => runReminders(false), 2500); }
   function reminderStatus() {
     let on = 0, need = 0, unsure = 0;
-    S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items) && !d.ct.example) d.ct.items.forEach((it) => { if (it.gcal && it.gcal.unsure) unsure++; else if (it.status === 'confirmed' && it.gcal && it.gcal.due === it.confirmedDue) on++; }); });
+    S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items) && !d.ct.example) d.ct.items.forEach((it) => { if (it.gcal && (it.gcal.unsure || gcalLost(it.gcal))) unsure++; else if (it.status === 'confirmed' && it.gcal && (it.gcal.id || it.gcal.noid) && !it.gcal.closed && it.gcal.due === it.confirmedDue) on++; }); });
     need = reminderJobs().length;
     return { on, need, unsure };
   }
@@ -2329,6 +2348,16 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     if (x.note) html += (html ? ' · ' : '') + esc(x.note.slice(0, 120));
     return html;
   }
+  function clLate(d, x) {
+    const st = clState(x); if (st === 'done' || st === 'na') return false;
+    const it = x.key && d.ct && Array.isArray(d.ct.items) ? d.ct.items.find((y) => y.key === x.key) : null;
+    if (it) return it.status === 'confirmed' && !!it.confirmedDue && it.confirmedDue < D.nowIn(d.ct.tz);
+    return !!x.due && x.due < todayStr();
+  }
+  function clSummary(d) {
+    const open = d.checklist.filter((x) => !['done', 'na'].includes(clState(x))); const late = open.filter((x) => clLate(d, x)).length; const wait = open.filter((x) => clState(x) === 'waiting').length;
+    return [late ? `<span class="badge red">${late} overdue</span>` : '', wait ? `<span class="badge gold">${wait} waiting</span>` : ''].filter(Boolean).map((x) => ' ' + x).join('');
+  }
   function checklistAttention(out) {
     const t = todayStr();
     S.deals.forEach((d) => { if (!Array.isArray(d.checklist) || d.stage === 'Closed') return; d.checklist.forEach((x) => {
@@ -2357,7 +2386,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       const lines = Object.keys(r.counts).map((k) => `${names[k] || k}: ${r.counts[k].cloud} in the cloud, ${r.counts[k].local} on this device${r.counts[k].cloud === r.counts[k].local ? '' : '  ← different'}`);
       const same = Object.keys(r.counts).every((k) => r.counts[k].cloud === r.counts[k].local);
       S.settings.syncChecked = new Date().toISOString(); save();
-      notice(`${same && !r.pending ? 'Everything on this device is saved in your private cloud storage.' : r.pending ? `${r.pending} change${r.pending === 1 ? ' is' : 's are'} still uploading. Run the check again in a moment.` : 'The counts differ. Wait a few seconds and run the check again. If they still differ, download a backup and tell Claude.'}\n\n${lines.join('\n')}\n\nThis was read from the cloud just now, not from this device's copy.`);
+      notice(`Match code: ${r.code}\nRun this check on your other computer. The same code there means both hold exactly the same records.\n\n${same && !r.pending ? 'Everything on this device is saved in your private cloud storage.' : r.pending ? `${r.pending} change${r.pending === 1 ? ' is' : 's are'} still uploading. Run the check again in a moment.` : 'The counts differ. Wait a few seconds and run the check again. If they still differ, download a backup and tell Claude.'}\n\n${lines.join('\n')}\n\nThis was read from the cloud just now, not from this device's copy.`);
     }, () => { btn.disabled = false; btn.innerHTML = label; notice('The cloud did not answer. Your changes are kept on this device and upload when it reconnects.'); });
   }
 
@@ -2378,7 +2407,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const cr = $('#calRem', v); if (cr) cr.onchange = () => { S.settings.calReminders = cr.checked; save(); if (cr.checked) runReminders(true).then(() => render()); else { toast('Deadline reminders off. Events already on your calendar stay there'); render(); } };
     const ag = $('#autoGm', v); if (ag) ag.onchange = () => { S.settings.autoGmail = ag.checked; save(); if (ag.checked) { AUTO.last = 0; autoGmail(); } toast(ag.checked ? 'Gmail will be checked automatically' : 'Automatic Gmail checks off'); };
     on('[data-remnow]', () => runReminders(true).then(() => render()));
-    on('[data-remretry]', () => { S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items)) d.ct.items.forEach((it) => { if (it.gcal && it.gcal.unsure) delete it.gcal; }); }); save(); runReminders(true).then(() => render()); });
+    on('[data-remretry]', () => { S.deals.forEach((d) => { if (d.ct && Array.isArray(d.ct.items)) d.ct.items.forEach((it) => { if (it.gcal && (it.gcal.unsure || gcalLost(it.gcal))) delete it.gcal; }); }); save(); runReminders(true).then(() => render()); });
     on('[data-nudge]', dailyNudge);
     on('[data-newclt]', () => editChecklistTemplate(''));
     on('[data-clt]', (el) => editChecklistTemplate(el.dataset.clt));
@@ -2489,11 +2518,11 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     if (type === 'change') remindersSoon();
     if (type === 'remote') { softRender(); return; }
     const sig = statusSig();
-    if (type === 'status' && sig !== lastSig) { lastSig = sig; softRender(); } else updateChrome();
+    if (type === 'status' && sig !== lastSig) { lastSig = sig; softRender(); remindersSoon(); } else updateChrome();
   });
   route = cleanRoute(location.hash);
   render();
   setTimeout(() => { remindersSoon(); autoGmail(); }, 6000);
-  setInterval(() => { if (document.visibilityState === 'visible') autoGmail(); }, 10 * 60000);
+  setInterval(() => { if (document.visibilityState === 'visible') { autoGmail(); remindersSoon(); } }, 5 * 60000);
   setInterval(() => { if (document.visibilityState === 'visible') softRender(); }, 5 * 60000); // keeps "3m ago" and due dates current
 })();

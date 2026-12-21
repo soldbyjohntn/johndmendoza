@@ -48,7 +48,8 @@ keyboard shortcuts (`/`, `N`, `T`, `G` then a letter, `J` / `K`).
 - **Gmail** can be checked by itself while the CRM is open (about every 20 minutes and when you come back to it).
 - **Calls:** after you tap Call and return, the CRM asks how the call went.
 - **Checklists** are editable in Settings, and each item on a deal carries who is responsible, a status (to do, waiting, done, does not apply), a document and a note. Linked items show the source of their Contract Timeline deadline.
-- **Sync check** in Settings reads every collection back from the cloud and compares it with the device.
+- **Sync check** in Settings reads every collection back from the cloud and compares it with the device. It also shows a short match code: the same code on two computers means they hold exactly the same records.
+- **Reminder safety:** a new reminder is claimed in the cloud before the calendar is called, so two open devices do not both add it. A call that Google never answered is held as "not confirmed" until you check your calendar, not re-sent. Changes made while the calendar is unreachable are applied the next time the CRM is open with Google Calendar connected.
 
 ## Contract Timeline
 

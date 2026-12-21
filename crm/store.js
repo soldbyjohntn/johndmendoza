@@ -128,7 +128,7 @@ window.CRM = (function () {
     if (!db || !canFlush) { notePending(plan()); emit('status'); return; }
     if (flushing) { again = true; return; }
     flushing = true;
-    let retry = false;
+    let retry = false, later = false;
     try {
       const ops = plan(); notePending(ops);
       if (!ops.length) { st.saving = false; emit('status'); return; }
@@ -141,7 +141,7 @@ window.CRM = (function () {
             if (op.del) { await db.doc(op.path).delete(); shadow.delete(op.path); }
             else {
               const now = Date.now(); const w = (writes.get(op.path) || []).filter((x) => now - x < 60000);
-              if (w.length >= 8) { bad.add(op.path); continue; } // never hammer one record
+              if (w.length >= 8) { later = true; continue; } // never hammer one record: it is saved a little later instead
               w.push(now); writes.set(op.path, w);
               await db.doc(op.path).set(JSON.parse(op.c)); shadow.set(op.path, op.c);
             }
@@ -163,6 +163,7 @@ window.CRM = (function () {
       emit('status');
       if (retry) { backoff = Math.min(30000, backoff ? backoff * 2 : 2000); scheduleFlush(backoff + Math.random() * 500); }
       else if (again) { again = false; scheduleFlush(50); }
+      else if (later) scheduleFlush(12000);
     }
   }
 
@@ -354,7 +355,14 @@ window.CRM = (function () {
       const counts = {}; let cached = false;
       snaps.forEach((s, i) => { if (s.metadata && s.metadata.fromCache) cached = true; counts[COLS[i]] = { cloud: s.docs.filter((d) => d.exists !== false).length, local: S[COLS[i]].filter((it) => ID_OK.test(it.id)).length }; });
       if (cached) return { ok: false, reason: 'The cloud could not be reached just now, so nothing could be compared. Your changes are kept on this device. Try again when you are online.' };
-      return { ok: true, counts, pending: plan().length };
+      return Promise.all([db.collection('timelines').get(), db.doc('meta/settings').get()]).then(([tl, meta]) => {
+        // A short fingerprint of everything the cloud holds, so two devices can be compared by eye.
+        let h = 2166136261; const mix = (str) => { for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; } };
+        snaps.concat([tl]).forEach((s, i) => s.docs.filter((d) => d.exists !== false).map((d) => d.id + canon(d.data())).sort().forEach((x) => mix((COLS[i] || 'timelines') + x)));
+        if (meta && meta.exists) { const m = Object.assign({}, meta.data()); delete m.syncChecked; delete m.gmailChecked; mix(canon(m)); }
+        const code = (h.toString(36).toUpperCase() + '000000').slice(0, 6);
+        return { ok: true, counts, pending: plan().length, code: code.slice(0, 3) + '-' + code.slice(3) };
+      });
     });
   }
 
