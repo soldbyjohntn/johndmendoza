@@ -9,6 +9,7 @@ window.CRM = (function () {
   const LOCAL_KEY = 'mendoza-crm-v1';        // website / local-file mode
   const CLOUD_KEY = 'mendoza-crm-cloud-v1';  // cache of cloud data
   const PEND_KEY = 'mendoza-crm-pending-v1'; // paths changed here but not yet confirmed by the cloud
+  const SYNC_KEY = 'mendoza-crm-last-sync-v1'; // when this device last matched the cloud
   const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists', 'intake', 'campaigns'];
   const KEYS = COLS.concat(['events']);
   const ID_OK = /^[A-Za-z0-9_\-.~:@+]{1,120}$/;
@@ -80,7 +81,7 @@ window.CRM = (function () {
 
   // ---------- status ----------
   // mode: 'local' (plain website), 'connecting', 'cloud', 'device' (inside Claude but cloud unreachable)
-  const st = { mode: 'local', ready: false, timedOut: false, pending: 0, saving: false, error: '' };
+  const st = { mode: 'local', ready: false, timedOut: false, pending: 0, pendingSince: 0, saving: false, error: '', lastSync: '', trimmed: 0, unsyncable: 0, cacheFail: false };
   const has = { gmail: false, calendar: false, downloads: false, ai: false };
   let db = null, mcp = null, dl = null, ask = null;
   let inClaude = false;
@@ -93,16 +94,17 @@ window.CRM = (function () {
   let canFlush = false, flushTimer = null, flushing = false, again = false, backoff = 0;
 
   function desired() {
-    const m = new Map();
-    COLS.forEach((k) => S[k].forEach((it) => { if (ID_OK.test(it.id)) m.set(k + '/' + it.id, it); }));
+    const m = new Map(); let trimmed = 0, unsyncable = 0;
+    COLS.forEach((k) => S[k].forEach((it) => { if (ID_OK.test(it.id)) m.set(k + '/' + it.id, it); else unsyncable++; }));
     m.set('meta/settings', S.settings);
     const by = {};
-    S.events.forEach((e) => { if (e.personId && ID_OK.test(e.personId)) (by[e.personId] = by[e.personId] || []).push(e); });
+    S.events.forEach((e) => { if (e.personId && ID_OK.test(e.personId)) (by[e.personId] = by[e.personId] || []).push(e); else unsyncable++; });
     Object.keys(by).forEach((pid) => {
-      let evs = by[pid];
+      let evs = by[pid]; const all = evs.length;
       while (evs.length > 20 && JSON.stringify(evs).length > 230000) evs = evs.slice(Math.ceil(evs.length / 10)); // stay under the per-document size cap
-      m.set('timelines/' + pid, { events: evs });
+      trimmed += all - evs.length; m.set('timelines/' + pid, { events: evs });
     });
+    st.trimmed = trimmed; st.unsyncable = unsyncable;
     return m;
   }
   function plan() {
@@ -119,9 +121,10 @@ window.CRM = (function () {
     pend.forEach((path) => { if (want.has(path)) shadow.delete(path); else shadow.set(path, '?'); });
   }
   function notePending(ops) {
-    st.pending = ops.length;
+    st.pending = ops.length; st.pendingSince = ops.length ? st.pendingSince || Date.now() : 0;
     if (inClaude) ls.set(PEND_KEY, JSON.stringify(ops.map((o) => o.path)));
   }
+  function noteSynced() { if (db && st.mode === 'cloud' && st.ready && !st.pending && !bad.size) { st.lastSync = new Date().toISOString(); ls.set(SYNC_KEY, st.lastSync); } }
   function scheduleFlush(ms) { clearTimeout(flushTimer); flushTimer = setTimeout(flush, ms == null ? 400 : ms); }
 
   async function flush() {
@@ -131,7 +134,7 @@ window.CRM = (function () {
     let retry = false, later = false;
     try {
       const ops = plan(); notePending(ops);
-      if (!ops.length) { st.saving = false; emit('status'); return; }
+      if (!ops.length) { st.saving = false; noteSynced(); emit('status'); return; }
       st.saving = true; emit('status');
       let i = 0, stop = false;
       const worker = async () => {
@@ -159,7 +162,7 @@ window.CRM = (function () {
       if (!retry && !stop) { backoff = 0; if (!bad.size) st.error = ''; }
     } finally {
       flushing = false; st.saving = false;
-      notePending(plan());
+      notePending(plan()); noteSynced();
       emit('status');
       if (retry) { backoff = Math.min(30000, backoff ? backoff * 2 : 2000); scheduleFlush(backoff + Math.random() * 500); }
       else if (again) { again = false; scheduleFlush(50); }
@@ -234,8 +237,8 @@ window.CRM = (function () {
   }
   function afterRemote(changed, name, auth) {
     markSeen(name, auth);
-    if (changed) { ls.set(CLOUD_KEY, JSON.stringify(S)); emit('remote'); }
-    if (canFlush && plan().length) scheduleFlush();
+    if (changed) { st.cacheFail = !ls.set(CLOUD_KEY, JSON.stringify(S)); emit('remote'); }
+    if (canFlush && plan().length) scheduleFlush(); else if (auth && canFlush) noteSynced();
   }
   function onSubError(e) {
     const code = e && e.code;
@@ -252,7 +255,7 @@ window.CRM = (function () {
 
   function enterClaude() {
     if (inClaude) return; inClaude = true;
-    fill(readStored(CLOUD_KEY));
+    fill(readStored(CLOUD_KEY)); st.lastSync = ls.get(SYNC_KEY) || '';
     initShadowFromCache();
     st.mode = 'connecting'; emit('remote'); emit('status');
     const use = (name) => { try { return Promise.resolve(window.claude.use(name)).catch(() => null); } catch (e) { return Promise.resolve(null); } };
@@ -274,7 +277,7 @@ window.CRM = (function () {
 
   // ---------- public: saving ----------
   function save() {
-    if (inClaude) { ls.set(CLOUD_KEY, JSON.stringify(S)); bad.clear(); notePending(plan()); scheduleFlush(); }
+    if (inClaude) { st.cacheFail = !ls.set(CLOUD_KEY, JSON.stringify(S)); bad.clear(); notePending(plan()); scheduleFlush(); }
     else if (!ls.set(LOCAL_KEY, JSON.stringify(S))) st.error = 'Could not save. Browser storage may be full or blocked.';
     emit('change');
   }

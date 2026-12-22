@@ -8,6 +8,7 @@ A real-estate CRM in the style of Follow Up Boss. Plain HTML, CSS and JavaScript
 - `styles.css` – light and dark themes, desktop and phone layouts
 - `store.js` – data, saving and syncing (`window.CRM`)
 - `app.js` – every screen and interaction
+- `pack.js`: the English and Spanish template and action plan pack (readable copy in `TEMPLATES.md`)
 
 - `deadlines.js`: the date calculator for the Contract Timeline (calendar or business days, weekend and federal holiday rules).
 - `vendor/pdf.min.js`, `vendor/pdf.worker.min.js`: pdf.js 3.11.174, used only to open a PDF in the browser for the automatic read.
@@ -108,3 +109,26 @@ Settings has "Import template (CSV)". Recognized headers include Segment Name, C
 - Existing notes, stage, opt-outs, do-not-contact, tasks and typed-in facts are never replaced. The list's segment, file and date are added to `person.prov`.
 - Suppression Status: blank or Clear means none. Values naming a channel (such as "Do not mail") opt that channel out. Anything else, such as DNC, marks the person do not contact.
 - First-touch plans start for at most 50 new people per import, skipping anyone who cannot be contacted.
+
+## Storage, sync and backups
+
+- **Storage line** (Home and the menu): "Claude cloud" with last sync and changes waiting, or "This browser only". Settings has the full panel. A warning strip appears when changes have waited 2 minutes, the cloud is unavailable, or a record cannot be saved.
+- **Full backup** (Settings, Download backup): one JSON file with every record and settings. `_meta` holds the date, storage mode and counts for people, deals, properties, tasks, appointments, campaigns, templates, plans, intake, timeline events and saved lists. The backup date is recorded only after the file saves. Older files without `_meta` still restore.
+- **Restore** shows counts now and after, flags damaged files, offers a current backup first, and replaces everything on every device. It does not merge. Restore and erase are refused until the cloud has answered.
+- **Backup age**: Home warns when there is none, or it is 7 or more days old.
+- **Template checks**: a template can carry `channel`, `when`, `gate` and `next`. Any `{blank}` left in a message blocks sending, and a `gate` must be ticked each time. Nothing is sent by itself.
+
+## Private GitHub checklist
+
+1. **Private repo.** The website repo was public when checked on 2026-12-22, and GitHub Pages serves its `main` branch. Merging `crm/` into `main` would put the empty app at a public address. Prefer a separate private repo for the CRM. Making the website repo private can take the site offline on a free GitHub plan.
+2. **Two-factor authentication** on GitHub, Google and Claude, with recovery codes stored off the computer.
+3. **`.gitignore`** at the repo root covers backups, exports, spreadsheets, PDFs, client folders, secrets and `.env`. Copy it into any new repo. It does not affect files already committed.
+4. **Never commit real CRM data**: backups, spreadsheets, contracts, screenshots with names, keys or passwords. If it happens, treat it as exposed: change the password or key, and remove it from history, because deleting the file leaves it there.
+
+### GitHub Pages and Netlify
+
+Both serve files to anyone with the address. A private repo does not make the page private, and a hidden address or a password written in the page is not security. The hosted copy has no login, sync, Gmail or Calendar; records stay in each visitor's own browser. Use it for the demo only.
+
+### If the CRM moves out of Claude
+
+It needs a real login, a server database, and access rules enforced on the server for every record (Supabase or Firebase can do all three). Order: login with two-factor; access rules; prove a second account sees nothing; import a backup of fictional data and compare counts; then real data. `store.js` is the only file that reads and writes storage, so that is the file to replace. Gmail and Calendar need their own connection there, with keys kept on the server.

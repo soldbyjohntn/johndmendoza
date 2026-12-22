@@ -522,7 +522,6 @@
     if (ST.saving || ST.pending) return { icon: 'refresh', text: ST.pending > 1 ? `Saving ${ST.pending} changes` : 'Saving', cls: 'busy' };
     return { icon: 'cloud', text: 'Saved to the cloud', cls: 'ok' };
   }
-  let lastSaved = '', savedWas = '';
   function updateChrome() {
     const navKey = route.startsWith('person-') ? 'people' : route.startsWith('deal-') ? 'deals' : route.startsWith('property-') ? 'properties' : route;
     $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === navKey));
@@ -532,9 +531,9 @@
     const at = attention(); const dn = at.overdue.length + at.today.length;
     $$('[data-count=deals]').forEach((el) => { el.textContent = dn; el.classList.toggle('hidden', !dn); });
     const iq = pendingIntake().length; $$('[data-count=inbox]').forEach((el) => { el.textContent = iq; el.classList.toggle('hidden', !iq); });
-    const si = statusInfo(); if (si.cls === 'ok' && savedWas !== 'ok') lastSaved = new Date().toISOString(); savedWas = si.cls;
-    $('#syncStatus').className = 'sync ' + si.cls; $('#syncStatus').innerHTML = ic(si.icon) + `<span>${esc(si.text)}</span>`;
-    const b = $('#banner'); b.classList.toggle('hidden', !ST.error); b.textContent = ST.error || '';
+    const si = statusInfo();
+    $('#syncStatus').className = 'sync ' + si.cls; $('#syncStatus').innerHTML = ic(si.icon) + `<span>${esc(si.text)}<small>${esc(ST.mode === 'cloud' && ST.lastSync ? 'Last sync ' + fmtDateTime(ST.lastSync) : storageInfo().name)}</small></span>`; $$('[data-storeline]').forEach((el) => { el.textContent = storeLine(); });
+    const b = $('#banner'); const warn = ST.error || syncWarnings()[0] || ''; b.classList.toggle('hidden', !warn); b.textContent = warn;
     alertBar();
   }
 
@@ -592,16 +591,15 @@
     const keepUp = S.people.filter((p) => reviewDue(p)).map((p) => ({ p, why: 'Closed recently · ask for a review' })).concat(S.people.filter((p) => valueDue(p)).map((p) => ({ p, why: 'Yearly value update due' })), S.people.filter((p) => touchDue(p)).sort((a, b) => CLOSE[strength(a)] - CLOSE[strength(b)]).map((p) => ({ p, why: `${strength(p)} · ${lastTouch(p) ? 'last talked ' + ago(lastTouch(p) + 'T12:00:00').toLowerCase() : 'no conversation logged'}` }))).filter((x, i, a) => a.findIndex((y) => y.p === x.p) === i).slice(0, 5);
     const noNext = noNextStep(); const todayAppts = S.appts.filter((a) => a.start.slice(0, 10) === t).length;
     const views = ['newtoday', 'quiet7', 'buyers', 'pastcheck', 'spheredue'].map((id) => { const l = LISTS.find((x) => x.id === id); return `<a class="chip" href="#people" data-list="${id}">${esc(l.name)}<span class="n">${S.people.filter(l.test).length}</span></a>`; }).join('');
-    const bkDays = S.settings.lastBackup ? daysBetween(S.settings.lastBackup, t) : null; const realPeople = S.people.filter((p) => !p.sample).length;
     const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
     view().innerHTML = `
       <div class="view-head"><div><h1>${hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'}, ${esc((S.settings.agentName || '').split(' ')[0] || 'there')}</h1>
-        <div class="sub">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div></div></div>
+        <div class="sub">${new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</div><div class="sub store-line">${ic(storageInfo().ok ? 'cloud' : 'key')}<span data-storeline>${esc(storeLine())}</span></div></div></div>
       ${sampleN ? `<div class="notice">You're looking at sample data (${sampleN} made-up people). <button class="link" id="rmSample">Remove sample data</button></div>` : ''}
       ${nowTiles()}
       <p class="sub money-line"><a href="#deals">Pipeline commission ${money(open.reduce((s, d) => s + gci(d), 0))}, ${plural(open.length, 'deal')}</a> · <a href="#reports">Closed in ${yr}: ${money(closedYr.reduce((s, d) => s + gci(d), 0))}, ${plural(closedYr.length, 'deal')}</a></p>
-      ${realPeople >= 5 && (bkDays === null || bkDays >= 7) ? `<div class="notice">${bkDays === null ? 'You have not downloaded a backup yet.' : `Your last backup was ${bkDays} days ago.`} <a href="#setup">Download one in Settings</a></div>` : ''}
+      ${realPeople() && backupAge().due ? `<div class="notice ${backupAge().days === null || backupAge().days >= 30 ? 'warn' : ''}">${backupAge().days === null ? 'You have not downloaded a backup yet.' : `Your last backup was ${backupAge().days} days ago.`} <a href="#setup">Download one in Settings</a></div>` : ''}
       ${homeNotices()}
       <div class="chips home-views">${views}${has.gmail ? `<button class="btn sm" id="chkReplies">${ic('mail')} Check Gmail for replies</button>` : ''}</div>
       ${replyCard((p, meta) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${meta}</div></div>${acts(p)}<button class="btn sm" data-noreply="${p.id}">No reply needed</button></div>`)}
@@ -756,7 +754,7 @@
   function renderPerson(id) {
     const p = person(id);
     if (!p) { view().innerHTML = `<div class="card empty">This person isn't in your CRM. <a href="#people">Back to People</a></div>`; return; }
-    if (draft.pid !== id) Object.assign(draft, { pid: id, note: '', call: '', text: '', email: '', subject: '', es: null });
+    if (draft.pid !== id) Object.assign(draft, { pid: id, note: '', call: '', text: '', email: '', subject: '', es: null, tpl: null });
     const s = S.settings; const t = todayStr();
     const evs = S.events.filter((e) => e.personId === id).sort((a, b) => b.date.localeCompare(a.date));
     const tasks = S.tasks.filter((x) => x.personId === id).sort((a, b) => a.due.localeCompare(b.due));
@@ -773,10 +771,10 @@
       call: `<textarea id="cBody" placeholder="What did you talk about?">${esc(draft.call)}</textarea>
         <div class="composer-f"><select id="cOutcome" aria-label="Call outcome">${opts(['Talked', 'Left Voicemail', 'No Answer', 'Missed Their Call', 'Bad Number', 'Busy'], 'Talked')}</select>
         ${ph ? `<a class="btn" href="tel:${esc(digits(ph))}">${ic('phone')} ${esc(fmtPhone(ph))}</a>` : '<span class="sub">No phone number on file</span>'}<div class="spacer"></div><button class="btn primary" data-csubmit>Log Call</button></div>`,
-      text: `${tplSel}<textarea id="cBody" placeholder="Write a text message">${esc(draft.text)}</textarea>
+      text: `${tplSel}<div id="cGate">${gateHtml('text')}</div><textarea id="cBody" placeholder="Write a text message">${esc(draft.text)}</textarea>
         <div class="composer-f">${ph ? `<span class="sub">To ${esc(fmtPhone(ph))}</span>` : '<span class="sub">No phone number on file</span>'}<div class="spacer"></div>
         ${ph ? `<button class="btn primary" data-csubmit data-send title="Copies the message, opens your texting app and logs it">${ic('copy')} Copy, Open Messages &amp; Log</button>` : ''}<button class="btn" data-csubmit>Log Only</button></div>`,
-      email: `${tplSel}<input type="text" id="cSubject" placeholder="Subject" value="${esc(draft.subject)}" aria-label="Subject" autocomplete="off">
+      email: `${tplSel}<div id="cGate">${gateHtml('email')}</div><input type="text" id="cSubject" placeholder="Subject" value="${esc(draft.subject)}" aria-label="Subject" autocomplete="off">
         <textarea id="cBody" class="tall" placeholder="Write an email">${esc(draft.email)}</textarea>
         <div class="composer-f">${em ? `<span class="sub">To ${esc(em)}</span>` : '<span class="sub">No email on file</span>'}<div class="spacer"></div>
         ${em ? (has.gmail ? `<button class="btn primary" data-gmail>${ic('mail')} Send with Gmail</button>` : `<button class="btn primary" data-csubmit data-send>Open in Email App &amp; Log</button>`) : ''}<button class="btn" data-csubmit>Log Only</button></div>`,
@@ -862,22 +860,23 @@
     $$('[data-tab]', v).forEach((b) => b.onclick = () => { tab = b.dataset.tab; render(); });
     $$('[data-step]', v).forEach((b) => b.onclick = () => stepPerson(Number(b.dataset.step)));
     $$('[data-delev]', v).forEach((b) => b.onclick = () => ask('Delete this timeline entry?', { ok: 'Delete', danger: true }).then((ok) => { if (ok) { S.events = S.events.filter((x) => x.id !== b.dataset.delev); save(); render(); } }));
-    $$('[data-usetpl]', v).forEach((b) => b.onclick = () => { const tp = S.templates.find((x) => x.id === b.dataset.usetpl); if (!tp) return; insertTpl(tp, p, null, (r) => { tab = tp.type; draft[tp.type] = r.body; if (tp.type === 'email') draft.subject = r.subject; render(); const b2 = $('#cBody'); if (b2) b2.focus(); }); });
+    $$('[data-usetpl]', v).forEach((b) => b.onclick = () => { const tp = S.templates.find((x) => x.id === b.dataset.usetpl); if (!tp) return; insertTpl(tp, p, null, (r) => { tab = tp.type; draft[tp.type] = r.body; if (tp.type === 'email') draft.subject = r.subject; setGate(tp); render(); const b2 = $('#cBody'); if (b2) b2.focus(); }); });
     $$('[data-stopplan]', v).forEach((b) => b.onclick = () => ask('Stop this action plan? Its open tasks will be removed.', { ok: 'Stop plan', danger: true }).then((ok) => { if (ok) { stopPlan(p.id, b.dataset.stopplan); save(); render(); } }));
     $('[data-applyplan]', v).onchange = (e) => { if (!e.target.value) return; e.target.blur(); const n = applyPlan(p.id, e.target.value); save(); render(); toast(`Plan started, ${n} tasks scheduled`); };
 
     const body = $('#cBody', v); const subj = $('#cSubject', v);
-    body.addEventListener('input', () => { draft[tab] = body.value; });
+    body.addEventListener('input', () => { draft[tab] = body.value; if (!body.value.trim() && draft.tpl && draft.tpl.type === tab) setGate(null); });
     if (subj) subj.addEventListener('input', () => { draft.subject = subj.value; });
     const ts = $('#cTpl', v);
-    if (ts) ts.onchange = () => { const tp = S.templates.find((x) => x.id === ts.value); if (!tp) return; ts.value = ''; insertTpl(tp, p, $('#cEs', v) ? $('#cEs', v).checked : null, (r) => { body.value = draft[tab] = r.body; if (subj && r.subject) subj.value = draft.subject = r.subject; body.focus(); }); };
+    if (ts) ts.onchange = () => { const tp = S.templates.find((x) => x.id === ts.value); if (!tp) return; ts.value = ''; insertTpl(tp, p, $('#cEs', v) ? $('#cEs', v).checked : null, (r) => { body.value = draft[tab] = r.body; if (subj && r.subject) subj.value = draft.subject = r.subject; setGate(tp); body.focus(); }); };
     const esb = $('#cEs', v); if (esb) esb.onchange = () => { draft.es = esb.checked; };
     $$('[data-csubmit]', v).forEach((b) => b.onclick = () => {
       const kind = tab; const text = body.value.trim(); const sj = subj ? subj.value.trim() : '';
       const outcome = $('#cOutcome', v) ? $('#cOutcome', v).value : '';
       if (!text && kind !== 'call') { toast('Write something first'); body.focus(); return; }
       const send = b.hasAttribute('data-send');
-      if (send && leftover(text + sj).length) { toast(`Fill in ${leftover(text + sj).join(', ')} first`); body.focus(); return; }
+      if (send && leftover(text + sj).length) { toast(`Fill in ${blanks(leftover(text + sj))} first`); body.focus(); return; }
+      if (send && gateStops(kind)) return;
       if (send && (kind === 'text' || kind === 'email') && optedOut(p, kind)) { notice(`${fullName(p)} opted out of ${kind === 'text' ? 'texts' : 'email'}${consent(p, kind).at ? ' on ' + fmtDate(consent(p, kind).at) : ''}. Nothing was sent.\n\nUse "Log Only" to record a message they sent you.`); return; }
       guard(text + ' ' + sj, () => {
       if (send && kind === 'email') openLink(`mailto:${encodeURIComponent(em)}?subject=${encodeURIComponent(sj)}&body=${encodeURIComponent(text)}`);
@@ -887,6 +886,7 @@
       if (missed && !S.tasks.some((x) => x.personId === p.id && !x.done && x.auto === 'callback')) S.tasks.push({ id: uid(), personId: p.id, title: `Call ${p.firstName || fullName(p)} back`, type: 'Call', due: todayStr(), done: false, auto: 'callback', why: 'They called and you missed it' });
       const stoppedPlans = kind === 'call' && outcome === 'Talked' ? heardFrom(p, 'talked') : [];
       if (kind === 'email' || kind === 'text') S.tasks.forEach((x) => { if (x.personId === p.id && !x.done && x.auto === 'reply' && kind === 'email') { x.done = true; x.doneAt = new Date().toISOString(); } });
+      if (kind === 'text' || kind === 'email') gateDone(p, kind);
       draft[kind] = ''; if (kind === 'email') draft.subject = '';
       body.blur(); save(); render(); toast(stoppedPlans.length ? `Call logged. Stopped <b>${esc(stoppedPlans.join(', '))}</b> because you talked` : missed ? 'Missed call logged. Call-back task added for today' : `${cap(kind)} logged`);
       if (send && kind === 'text') copyText(text).then((ok) => { if (ok) toast(`Message copied. Paste it into a text to <b>${esc(fmtPhone(ph))}</b>`); });
@@ -898,14 +898,15 @@
       const text = body.value.trim(); const sj = subj.value.trim();
       if (!sj) { toast('Add a subject'); subj.focus(); return; }
       if (!text) { toast('Write your email first'); body.focus(); return; }
-      if (leftover(text + sj).length) { toast(`Fill in ${leftover(text + sj).join(', ')} first`); body.focus(); return; }
+      if (leftover(text + sj).length) { toast(`Fill in ${blanks(leftover(text + sj))} first`); body.focus(); return; }
+      if (gateStops('email')) return;
       if (optedOut(p, 'email')) { notice(`${fullName(p)} opted out of email${consent(p, 'email').at ? ' on ' + fmtDate(consent(p, 'email').at) : ''}. Nothing was sent.`); return; }
       if (sensitive(text + ' ' + sj) && gm.dataset.ok !== '1') { guard(text + ' ' + sj, () => { gm.dataset.ok = '1'; gm.click(); }); return; }
       gm.disabled = true; gm.textContent = 'Sending';
       CRM.tool('Gmail', 'send_message', { to: [em], subject: sj, body: text, includeSignature: true }).then(() => {
         logEvent(p.id, 'email', text, { subject: sj, via: 'gmail' });
         S.tasks.forEach((x) => { if (x.personId === p.id && !x.done && x.auto === 'reply') { x.done = true; x.doneAt = new Date().toISOString(); } });
-        if (draft.pid === p.id) { draft.email = ''; draft.subject = ''; }
+        if (draft.pid === p.id) { gateDone(p, 'email'); draft.email = ''; draft.subject = ''; }
         save(); if (document.activeElement) document.activeElement.blur(); if (route === 'person-' + p.id) render(); toast(`Email sent to <b>${esc(em)}</b>`); setTimeout(() => nextPrompt(p, 'email'), 50);
       }, (e) => {
         gm.disabled = false; gm.innerHTML = `${ic('mail')} Send with Gmail`;
@@ -1079,7 +1080,7 @@
     const newP = S.people.filter((p) => localDay(p.created) > from && p.stage !== 'Trash' && !isProspect(p) && !(p.tags || []).includes('Deal contact'));
     const firstTouch = {}; S.events.forEach((e) => { if (['call', 'text', 'email'].includes(e.type) && (!firstTouch[e.personId] || e.date < firstTouch[e.personId])) firstTouch[e.personId] = e.date; });
     const waits = newP.map((p) => firstTouch[p.id] ? (new Date(firstTouch[p.id]) - new Date(p.created)) / 3600000 : null).filter((x) => x != null && x >= 0).sort((a, b) => a - b);
-    const med = waits.length ? waits[Math.floor(waits.length / 2)] : null;
+    const med = waits.length ? middle(waits) : null;
     const medTxt = med == null ? '—' : med < 1 ? Math.max(1, Math.round(med * 60)) + ' min' : med < 48 ? Math.round(med) + ' hr' : Math.round(med / 24) + ' days';
     const tiles = [['New leads', newP.length], ['Calls made', count((e) => e.type === 'call')], ['Conversations', count((e) => e.type === 'call' && e.outcome === 'Talked')], ['Texts and emails', count((e) => (e.type === 'text' || e.type === 'email') && e.dir !== 'in')], ['Appointments set', count((e) => e.type === 'appt')], ['Offers made', S.deals.filter((d) => (d.stageHist || []).some((h) => /offer/i.test(h.stage) && localDay(h.at) > from)).length], ['Closings', S.deals.filter((d) => d.stage === 'Closed' && (d.closeDate || '') > from).length], ['Typical first response', medTxt]];
     const srcOf = (p) => p.source || 'No source';
@@ -1116,11 +1117,11 @@
   function renderPlans() {
     view().innerHTML = `
       <div class="view-head"><div><h1>Action Plans</h1><div class="sub">Follow-up sequences. Starting a plan on a person schedules every step as a task.</div></div><div class="spacer"></div><button class="btn primary" data-newplan>${ic('plus')} New Plan</button></div>
-      <div class="grid g-2">${S.plans.map((pl) => { const active = S.people.filter((p) => (p.plans || []).some((x) => x.planId === pl.id)).length; return `<div class="card">
-        <div class="card-h"><h2>${esc(pl.name)}</h2>${S.settings.newLeadPlanId === pl.id ? '<span class="badge gold">Starts for new leads</span>' : ''}${planRule(pl).stopOnReply ? '<span class="badge">Stops on reply</span>' : ''}<div class="spacer"></div><span class="sub">${active} active</span><button class="btn sm" data-editplan="${esc(pl.id)}">Edit</button></div>
+      ${packCard()}<div class="grid g-2">${S.plans.map((pl) => { const active = S.people.filter((p) => (p.plans || []).some((x) => x.planId === pl.id)).length; return `<div class="card">
+        <div class="card-h"><h2>${esc(pl.name)}</h2>${S.settings.newLeadPlanId === pl.id ? '<span class="badge gold">Starts for new leads</span>' : ''}${planRule(pl).stopOnReply ? '<span class="badge">Stops on reply</span>' : ''}<div class="spacer"></div><span class="sub">${active} active</span><button class="btn sm" data-editplan="${esc(pl.id)}">Edit</button></div>${pl.when ? `<div class="card-b sub tpl-when">${esc(pl.when)}</div>` : ''}
         ${(pl.steps || []).map((st) => `<div class="row"><span class="daytag">Day ${esc(st.day)}</span><div class="grow"><div class="t">${ic(typeIcon[st.type] || 'tasks', 'tiny')} ${esc(st.title)}</div>${st.templateId ? `<div class="m">Template: ${esc((S.templates.find((x) => x.id === st.templateId) || {}).name || 'deleted')}</div>` : ''}</div></div>`).join('') || '<div class="empty">No steps yet.</div>'}
       </div>`; }).join('') || '<div class="card empty span-2">No action plans yet. Create one to put your follow-up on rails.</div>'}</div>`;
-    $('[data-newplan]', view()).onclick = () => editPlan();
+    $('[data-newplan]', view()).onclick = () => editPlan(); $$('[data-addpack]', view()).forEach((b) => b.onclick = addPack);
     $$('[data-editplan]', view()).forEach((b) => b.onclick = () => editPlan(S.plans.find((x) => x.id === b.dataset.editplan)));
   }
   function editPlan(pl) {
@@ -1155,10 +1156,10 @@
   // ---------- Templates ----------
   function renderTemplates() {
     view().innerHTML = `
-      <div class="view-head"><div><h1>Templates</h1><div class="sub">Saved texts and emails. Pick one in a person's Text or Email tab and it fills in their name.</div></div><div class="spacer"></div><button class="btn primary" data-newtpl>${ic('plus')} New Template</button></div>
-      <div class="grid g-2">${S.templates.map((tp) => `<div class="card"><div class="card-h">${ic(tp.type === 'email' ? 'mail' : 'msg')}<h2>${esc(tp.name)}</h2><div class="spacer"></div><button class="btn sm" data-edittpl="${esc(tp.id)}">Edit</button></div>
-        <div class="card-b">${tp.subject ? `<div class="subj">${esc(tp.subject)}</div>` : ''}<div class="pre muted">${esc(tp.body)}</div>${esOf(tp) ? `<details class="es-t"><summary>Spanish version</summary><div class="pre muted">${esc(esOf(tp).body)}</div></details>` : '<div class="sub">No Spanish version yet</div>'}</div></div>`).join('') || '<div class="card empty span-2">No templates yet.</div>'}</div>`;
-    $('[data-newtpl]', view()).onclick = () => editTemplate();
+      <div class="view-head"><div><h1>Templates</h1><div class="sub">Saved texts and emails. Pick one in a person's Text or Email tab and it fills in what it knows. Anything still in {braces} has to be filled by you before it can be sent.</div></div><div class="spacer"></div><button class="btn primary" data-newtpl>${ic('plus')} New Template</button></div>
+      ${packCard()}<div class="grid g-2">${S.templates.map((tp) => `<div class="card"><div class="card-h">${ic(tp.type === 'email' ? 'mail' : 'msg')}<h2>${esc(tp.name)}</h2><div class="spacer"></div><button class="btn sm" data-edittpl="${esc(tp.id)}">Edit</button></div>
+        <div class="card-b">${tp.when || tp.channel ? `<div class="sub tpl-when">${esc([tp.channel, tp.when].filter(Boolean).join(': '))}</div>` : ''}${tp.subject ? `<div class="subj">${esc(tp.subject)}</div>` : ''}<div class="pre muted">${esc(tp.body)}</div>${esOf(tp) ? `<details class="es-t"><summary>Spanish version</summary><div class="pre muted">${esc(esOf(tp).body)}</div></details>` : '<div class="sub">No Spanish version yet</div>'}${tp.gate ? `<div class="sub tpl-gate"><b>Before you send:</b> ${esc(tp.gate)}</div>` : ''}${tp.next && tp.next.title ? `<div class="sub"><b>Next task:</b> ${esc(tp.next.title)}, day ${esc(tp.next.days)}</div>` : ''}</div></div>`).join('') || '<div class="card empty span-2">No templates yet.</div>'}</div>`;
+    $('[data-newtpl]', view()).onclick = () => editTemplate(); $$('[data-addpack]', view()).forEach((b) => b.onclick = addPack);
     $$('[data-edittpl]', view()).forEach((b) => b.onclick = () => editTemplate(S.templates.find((x) => x.id === b.dataset.edittpl)));
   }
   function editTemplate(tp) {
@@ -1170,10 +1171,13 @@
         <div class="f full"><label>Subject (emails only)</label><input name="subject" value="${esc(tp.subject)}" autocomplete="off"></div>
         <div class="f full"><label>Message</label><textarea name="body" class="tall">${esc(tp.body)}</textarea>
         <div class="hint">These fill in automatically: {first_name} {last_name} {full_name} {address} {agent_name} {agent_phone} {agent_email}. {property} {price} {link} come from their linked property, and {date} from their next appointment.</div></div>
-        <div class="f full sep-f"><label>Subject in Spanish</label><input name="subjectEs" value="${esc((esOf(tp) || {}).subject)}" autocomplete="off"></div><div class="f full"><label>Message in Spanish</label><textarea name="bodyEs" class="tall" placeholder="Used for people whose language is Spanish">${esc((esOf(tp) || {}).body)}</textarea>${has.ai ? '<button type="button" class="btn sm" id="tplTr">Draft the Spanish with Claude</button>' : ''}</div></div>`,
+        <div class="f full sep-f"><label>Subject in Spanish</label><input name="subjectEs" value="${esc((esOf(tp) || {}).subject)}" autocomplete="off"></div><div class="f full"><label>Message in Spanish</label><textarea name="bodyEs" class="tall" placeholder="Used for people whose language is Spanish">${esc((esOf(tp) || {}).body)}</textarea>${has.ai ? '<button type="button" class="btn sm" id="tplTr">Draft the Spanish with Claude</button>' : ''}</div>
+        <div class="f"><label>When to use it</label><input name="when" value="${esc(tp.when)}" autocomplete="off"></div><div class="f"><label>Where it goes</label><input name="channel" value="${esc(tp.channel)}" placeholder="Text, Messenger, email" autocomplete="off"></div>
+        <div class="f full"><label>Check before sending</label><input name="gate" value="${esc(tp.gate)}" placeholder="What has to be true first" autocomplete="off"><div class="hint">If you write something here, you must tick "I checked this" each time before it can be sent.</div></div>
+        <div class="f"><label>Next task after sending</label><input name="nextTitle" value="${esc((tp.next || {}).title)}" autocomplete="off"></div><div class="f"><label>Due after this many days</label><input name="nextDays" type="number" min="0" value="${esc((tp.next || {}).days)}"></div></div>`,
       onOpen(form) { const b = $('#tplTr', form); if (b) b.onclick = () => translateTpl(form, b); },
       danger: isNew ? null : { label: 'Delete', onClick: () => { S.templates = S.templates.filter((x) => x.id !== tp.id); save(); render(); } },
-      onSubmit(d) { if (!d.name.trim()) { toast('Give the template a name'); return false; } Object.assign(tp, { name: d.name.trim(), type: d.type, subject: d.subject, body: d.body, subjectEs: d.subjectEs.trim(), bodyEs: d.bodyEs.trim() }); if (isNew) S.templates.push(tp); save(); render(); },
+      onSubmit(d) { if (!d.name.trim()) { toast('Give the template a name'); return false; } Object.assign(tp, { name: d.name.trim(), type: d.type, subject: d.subject, body: d.body, subjectEs: d.subjectEs.trim(), bodyEs: d.bodyEs.trim(), when: d.when.trim(), channel: d.channel.trim(), gate: d.gate.trim(), next: d.nextTitle.trim() ? { title: d.nextTitle.trim(), type: (tp.next || {}).type || 'Follow Up', days: Math.max(0, Number(d.nextDays) || 0) } : null }); if (isNew) S.templates.push(tp); save(); render(); },
     });
   }
 
@@ -1181,9 +1185,6 @@
   const SHORTCUTS = [['/', 'Search or jump anywhere'], ['N', 'Add a person'], ['T', 'New task'], ['G then H', 'Home'], ['G then P', 'People'], ['G then T', 'Tasks'], ['G then C', 'Calendar'], ['G then D', 'Deals'], ['G then R', 'Reports'], ['J / K', 'Next / previous person in a list'], ['Esc', 'Close a window']];
   function renderSetup() {
     const s = S.settings; const sampleN = CRM.sampleCount();
-    const where = ST.mode === 'local' ? 'Your data is stored in this browser on this device only. It does not sync to your other devices, and clearing your browser data erases it. Download a backup regularly.'
-      : ST.mode === 'device' ? 'Cloud saving is not available in this view, so changes are being kept on this device. They upload the next time the cloud connects.'
-      : 'Your data is saved to your private Claude storage and syncs to any device where you open this CRM. A copy is also kept on this device so it opens fast.';
     view().innerHTML = `
       <div class="view-head"><h1>Settings</h1></div>
       ${setupExtras()}
@@ -1204,14 +1205,16 @@
         <div class="f"><label>Deal types</label><textarea name="dealTypes" class="list sm">${esc(s.dealTypes.join('\n'))}</textarea></div>
       </div><div class="modal-f"><button class="btn primary" type="submit">Save settings</button></div></form>
       <div class="card"><div class="card-h"><h2>Your data</h2><span class="sub">${S.people.length} people · ${S.tasks.length} tasks · ${S.deals.length} deals · ${S.properties.length} properties · ${S.events.length} timeline entries</span></div><div class="card-b">
-        <p class="where">${ic(ST.mode === 'cloud' ? 'cloud' : 'key')}<span>${esc(where)}</span></p>
+        <div class="store-box ${storageInfo().ok ? 'ok' : 'warn'}"><div class="facts four"><div class="fact"><div class="k">Where it is saved</div><div class="v"><b>${esc(storageInfo().name)}</b></div></div><div class="fact"><div class="k">Last sync</div><div class="v">${ST.mode === 'local' ? 'Does not sync' : ST.lastSync ? esc(fmtDateTime(ST.lastSync)) : 'Not yet'}</div></div><div class="fact"><div class="k">Waiting to upload</div><div class="v">${ST.mode === 'local' ? 'Not used here' : ST.pending ? many(ST.pending, 'change') : 'Nothing'}</div></div><div class="fact"><div class="k">Backup</div><div class="v ${backupAge().due ? 'late' : ''}">${esc(backupAge().text)}${backupAge().due && backupAge().days !== null ? '. Download a new one' : ''}</div></div></div><p class="sub">${esc(storageInfo().detail)}</p>${syncWarnings().map((w) => `<div class="notice warn">${esc(w)}</div>`).join('')}</div>
+        <details class="rec-counts" open><summary>What a full backup holds right now</summary><div class="cnts">${COUNTS.map(([k, l]) => `<div><b>${cntOf(S, k)}</b> ${esc(l.toLowerCase())}</div>`).join('')}</div><p class="sub">Settings, contract timelines, checklists, document lists, listings, tours and feedback are included too.</p></details>
         <div class="btn-row"><button class="btn primary" data-backup>${ic('down')} Download backup</button><button class="btn" data-checkbk>${ic('check')} Test a backup file</button><button class="btn" data-restore>${ic('up')} Restore a backup</button>
           <button class="btn" data-import>${ic('up')} Import people (CSV)</button><button class="btn" data-imptpl>${ic('down')} Import template (CSV)</button><button class="btn" data-export>${ic('down')} Export people (CSV)</button><button class="btn" data-dupes>${ic('swap')} Find duplicates</button><button class="btn" data-exportprops>${ic('down')} Export properties (CSV)</button>${ST.mode === 'cloud' ? `<button class="btn" data-synccheck>${ic('cloud')} Run a sync check</button>` : ''}</div>
-        ${ST.mode === 'cloud' && lastSaved ? `<p class="sub">Everything here was last confirmed saved to the cloud ${fmtDateTime(lastSaved)}.</p>` : ''}${s.syncChecked ? `<p class="sub">Last sync check ${fmtDateTime(s.syncChecked)}.</p>` : ''}
+        ${s.syncChecked ? `<p class="sub">Last sync check ${fmtDateTime(s.syncChecked)}.</p>` : ''}
         <p class="sub">Keep Social Security numbers, bank and loan details, ID copies and signed files in Dotloop, with the lender, or with the closing company. Here, record that a document exists and link to it. The CRM warns you if a note looks like it holds one of those numbers.</p>
-        <p class="sub">${s.lastBackup ? `Last backup downloaded ${fmtDate(s.lastBackup)}.` : 'No backup downloaded yet.'} A browser page cannot save files on a schedule, so Home reminds you after 7 days.</p>
+        <p class="sub">A browser page cannot save files on a schedule, so Home reminds you after 7 days.</p>
         <div class="btn-row">${sampleN ? `<button class="btn" data-rmsample>Remove sample data (${sampleN} people)</button>` : `<button class="btn" data-sample>Add sample data</button>`}<button class="btn danger" data-clearall>Erase everything</button></div>
       </div></div>
+      ${safetyCard()}
       <div class="card hide-sm"><div class="card-h"><h2>Keyboard shortcuts</h2></div><div class="card-b keys">${SHORTCUTS.map(([k, d]) => `<div><kbd>${k}</kbd><span>${d}</span></div>`).join('')}</div></div>`;
     const v = view();
     $('#setForm', v).onsubmit = (e) => {
@@ -1224,24 +1227,17 @@
       save(); toast('Settings saved'); render();
     };
     const on = (q, fn) => { const el = $(q, v); if (el) el.onclick = fn; };
-    on('[data-backup]', () => { S.settings.lastBackup = todayStr(); save(); saveFile(`mendoza-crm-backup-${todayStr()}.json`, JSON.stringify(S, null, 1), 'application/json'); render(); });
-    on('[data-checkbk]', () => pickFile('.json,application/json', (txt) => {
-      let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is NOT a usable CRM backup. It could not be read. Download a fresh one.'); return; }
-      const n = (k) => (Array.isArray(d[k]) ? d[k].length : 0); const bad = d.people.filter((p) => !p || !p.id).length;
-      notice(`This backup can be restored.\n\nIt holds ${n('people')} people, ${n('tasks')} tasks, ${n('appts')} appointments, ${n('deals')} deals (${(d.deals || []).filter((x) => x && x.ct).length} with a Contract Timeline), ${n('properties')} properties, ${n('events')} timeline entries, ${n('plans')} plans and ${n('templates')} templates.${bad ? `\n\n${bad} people records look damaged.` : ''}\n\nYour CRM now has ${S.people.length} people and ${S.deals.length} deals. Nothing was changed.`);
-    }));
+    on('[data-backup]', () => backupNow());
+    on('[data-checkbk]', () => pickFile('.json,application/json', checkBackup));
     on('[data-dupes]', dupFlow);
     wireSetupExtras(v);
-    on('[data-restore]', () => pickFile('.json,application/json', (txt) => {
-      let d; try { d = JSON.parse(txt); if (!d || !Array.isArray(d.people)) throw new Error('x'); } catch (err) { notice('That file is not a CRM backup.'); return; }
-      const cnt = (o, k) => (Array.isArray(o[k]) ? o[k].length : 0); ask(`Replace everything in your CRM with this backup (${d.people.length} people)?\n\n${[['people', 'People'], ['deals', 'Deals'], ['properties', 'Properties'], ['tasks', 'Tasks'], ['appts', 'Appointments'], ['campaigns', 'Campaigns'], ['events', 'Timeline entries']].map(([k, l]) => `${l}: ${cnt(S, k)} now, ${cnt(d, k)} after`).join('\n')}\n\nDownload a backup of what you have now first if you are unsure.`, { ok: 'Restore', danger: true }).then((ok) => { if (!ok) return; CRM.replaceAll(d); toast('Backup restored'); render(); });
-    }));
+    on('[data-restore]', () => pickFile('.json,application/json', restoreFlow));
     on('[data-import]', importCSV); on('[data-export]', () => exportCSV(S.people)); on('[data-imptpl]', () => saveFile('mendoza-crm-import-template.csv', IMPORT_HEAD.join(',') + '\n', 'text/csv'));
     on('[data-rmsample]', removeSampleFlow);
     on('[data-sample]', () => { CRM.start(true); toast('Sample data added'); render(); });
-    on('[data-clearall]', () => ask('Erase ALL people, tasks, appointments, deals, properties and history? Your settings, templates and action plans are kept. This cannot be undone, so download a backup first if you are unsure.', { ok: 'Erase everything', danger: true }).then((ok) => {
+    on('[data-clearall]', () => { if (!cloudSettled()) { notice('The cloud has not answered yet, so nothing was erased. Try again when the storage line says Claude cloud.'); return; } ask('Erase ALL people, tasks, appointments, deals, properties and history? Your settings, templates and action plans are kept. This cannot be undone, so download a backup first if you are unsure.', { ok: 'Erase everything', danger: true }).then((ok) => {
       if (!ok) return; ['people', 'events', 'tasks', 'appts', 'deals', 'properties', 'intake', 'smartLists', 'campaigns'].forEach((k) => { S[k] = []; }); save(); toast('Everything erased'); render();
-    }));
+    }); });
   }
 
   // ---------- Contract Timeline ----------
@@ -2220,7 +2216,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       const waits = ppl.map((p) => (firstTouch[p.id] ? (new Date(firstTouch[p.id]) - new Date(p.created)) / 3600000 : null)).filter((x) => x != null && x >= 0).sort((a, b) => a - b);
       const deals = S.deals.filter((d) => ids.has(d.personId)); const who = (list) => new Set(list.map((d) => d.personId)).size;
       const closed = deals.filter((d) => d.stage === 'Closed');
-      return { name, leads: ppl.length, contacted: ppl.filter((p) => firstTouch[p.id]).length, first: fmtH(waits.length ? waits[Math.floor(waits.length / 2)] : null),
+      return { name, leads: ppl.length, contacted: ppl.filter((p) => firstTouch[p.id]).length, first: fmtH(waits.length ? middle(waits) : null),
         appts: ppl.filter((p) => S.appts.some((a) => a.personId === p.id) || S.events.some((e) => e.personId === p.id && e.type === 'appt')).length,
         offers: who(deals.filter((d) => reached(d, offerIdx, /offer/i))), uc: who(deals.filter((d) => reached(d, ucIdx, /contract/i) || d.stage === 'Closed')), closed: who(closed), gci: closed.reduce((a, d) => a + gci(d), 0) };
     }).sort((a, b) => b.leads - a.leads);
@@ -2557,7 +2553,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     CRM.cloudCheck().then((r) => {
       btn.disabled = false; btn.innerHTML = label;
       if (!r.ok) { notice(r.reason); return; }
-      const names = { people: 'People', tasks: 'Tasks', appts: 'Appointments', deals: 'Deals', properties: 'Properties', plans: 'Action plans', templates: 'Templates', smartLists: 'Saved lists' };
+      const names = { people: 'People', tasks: 'Tasks', appts: 'Appointments', deals: 'Deals', properties: 'Properties', plans: 'Action plans', templates: 'Templates', smartLists: 'Saved lists', campaigns: 'Campaigns', intake: 'Lead Inbox items' };
       const lines = Object.keys(r.counts).map((k) => `${names[k] || k}: ${r.counts[k].cloud} in the cloud, ${r.counts[k].local} on this device${r.counts[k].cloud === r.counts[k].local ? '' : '  ← different'}`);
       const same = Object.keys(r.counts).every((k) => r.counts[k].cloud === r.counts[k].local);
       S.settings.syncChecked = new Date().toISOString(); save();
@@ -3147,7 +3143,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
 
   // ========== response times ==========
   const spanH = (h) => (h == null ? '—' : h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? Math.round(h) + ' hr' : Math.round(h / 24) + ' days');
-  const middle = (a) => { const l = a.slice().sort((x, y) => x - y); return l.length ? l[Math.floor(l.length / 2)] : null; };
+  const middle = (a) => { const l = a.slice().sort((x, y) => x - y); const h = l.length >> 1; return !l.length ? null : l.length % 2 ? l[h] : (l[h - 1] + l[h]) / 2; };
   const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
   const goalMin = () => Math.max(1, Number(S.settings.replyGoal) || 60);
   const staleFor = (p) => Math.max(1, Number((S.settings.staleBy || {})[p.stage]) || Number(S.settings.staleDays) || 14);
@@ -3289,7 +3285,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       onOpen(form) { $('#suLang', form).onchange = (e) => { form.elements.t.value = sellerText(x, e.target.value === 'Spanish'); }; $('#suCopy', form).onclick = () => copyText(form.elements.t.value).then((ok) => toast(ok ? 'Copied' : 'Copying is blocked here. Select the text and copy it')); const sm = $('#suMail', form); if (sm) sm.onclick = () => { const t = form.elements.t.value; m.close(); openDraft(ow, 'email', t, `Update: ${x.address || propLabel(x)}`); toast('Draft ready. After sending, mark the update sent on the property'); }; },
       onSubmit() { x.listing.lastUpdate = todayStr(); x.listing.updates = (x.listing.updates || []).concat([todayStr()]).slice(-60); if (ow) logEvent(ow.id, 'system', `Seller update marked sent for ${propLabel(x)}`); save(); render(); toast(`Next update due ${fmtDate(updateDue(x))}`); } });
   }
-  function openDraft(p, ch, text, subject) { Object.assign(draft, { pid: p.id, note: '', call: '', text: '', email: '', subject: '' }); draft[ch] = text; if (ch === 'email') draft.subject = subject || ''; tab = ch; if (route === 'person-' + p.id) render(); else go('person-' + p.id); }
+  function openDraft(p, ch, text, subject) { Object.assign(draft, { pid: p.id, note: '', call: '', text: '', email: '', subject: '', tpl: null }); draft[ch] = text; if (ch === 'email') draft.subject = subject || ''; tab = ch; if (route === 'person-' + p.id) render(); else go('person-' + p.id); }
 
   // ========== tours and showing feedback ==========
   const feedbackDue = () => { const from = addDays(todayStr(), -30); return S.appts.filter((a) => a.propertyId && prop(a.propertyId) && isPast(a) && !a.fb && !a.noFb && a.start.slice(0, 10) >= from).sort((a, b) => a.start.localeCompare(b.start)); };
@@ -3399,15 +3395,16 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   const looksEs = (t) => (String(t).toLowerCase().match(/[¿¡ñ]|\b(hola|gracias|quiero|busco|estoy|interesad[oa]|precio|terreno|casa|buenos|buenas|por favor|cuánto|cuanto|información|me puede)\b/g) || []).length >= 2;
   // Fills {property}, {price}, {link} and {date}. If more than one property could be meant, it asks.
   function insertTpl(tp, p, es, done) {
-    const t = pickTpl(tp, p, es); const need = /\{(property|price|link)\}/.test(t.subject + t.body); const spanish = es == null ? isEs(p) : es;
-    const fin = (x) => { const next = S.appts.filter((a) => a.personId === p.id && !isPast(a)).sort((a, b) => a.start.localeCompare(b.start))[0]; const v = {}; if (x) { v.property = [x.address || propLabel(x), x.city].filter(Boolean).join(', '); if (x.price) v.price = money(x.price); const l = [(x.links || {}).website, (x.links || {}).flexmls, x.link].find(okLink); if (l) v.link = l; } if (next) v.date = `${dayIn(next.start.slice(0, 10), spanish)}, ${fmtTime(next.start)}`;
-      const r = { subject: mergeTemplate(t.subject, p, v), body: mergeTemplate(t.body, p, v) }; done(r); const lo = leftover(r.subject + r.body); if (lo.length) toast(`Fill in ${lo.join(', ')} before you send`); };
+    const t = pickTpl(tp, p, es); const need = /\{(property|price|link|acres|days_on_market|showings)\}/.test(t.subject + t.body); const spanish = es == null ? isEs(p) : es;
+    const fin = (x) => { const next = S.appts.filter((a) => a.personId === p.id && !isPast(a)).sort((a, b) => a.start.localeCompare(b.start))[0]; const v = {}; if (x) { v.property = [x.address || propLabel(x), x.city].filter(Boolean).join(', '); if (x.price) v.price = money(x.price); if (x.acres) v.acres = x.acres; if (daysOn(x) != null) v.days_on_market = String(daysOn(x)); if (isListing(x)) v.showings = String(showingsOf(x).length); const l = [(x.links || {}).website, (x.links || {}).flexmls, x.link].find(okLink); if (l) v.link = l; } if (next) v.date = `${dayIn(next.start.slice(0, 10), spanish)}, ${fmtTime(next.start)}`;
+      const r = { subject: mergeTemplate(t.subject, p, v), body: mergeTemplate(t.body, p, v) }; done(r); const lo = leftover(r.subject + r.body); if (lo.length) toast(`Fill in ${blanks(lo)} before you send`); };
     if (!need) { fin(null); return; }
     const near = propsOf(p.id).concat(S.properties.filter((x) => shownOf(x, p.id) && !propsOf(p.id).includes(x))); if (near.length === 1) { fin(near[0]); return; }
     if (!near.length) { fin(null); return; }
     ask('Which property is this about?', { choices: near.slice(0, 6).map((x) => ({ label: propLabel(x), value: x.id })) }).then((id) => fin(id ? prop(id) : null));
   }
-  const leftover = (t) => (String(t || '').match(/\{(property|price|link|date)\}/g) || []);
+  const blanks = (l) => (l.length > 3 ? `the ${l.length} blanks in { }` : l.join(', '));
+  const leftover = (t) => [...new Set(String(t || '').match(/\{[a-z_]+\}/g) || [])];
   function translateTpl(form, btn) {
     const sample = CRM.ai(); if (!sample) return; const e = form.elements; const src = e.body.value.trim(); if (!src) { toast('Write the English message first'); return; } const label = btn.textContent; btn.disabled = true; btn.textContent = 'Translating';
     sample.json(`Translate this real estate message template from English to natural, polite Mexican and Central American Spanish, using "usted". Keep every placeholder in curly braces, such as {first_name}, exactly as written. Add nothing that is not in the English. Reply with JSON only: {"subject": string, "body": string}\n\n${JSON.stringify({ subject: e.subject.value, body: src })}`, { cache: false }).then((r) => { btn.disabled = false; btn.textContent = label; if (!r || typeof r.body !== 'string') throw new Error('empty'); e.bodyEs.value = r.body; e.subjectEs.value = typeof r.subject === 'string' ? r.subject : ''; const miss = (src.match(/\{\w+\}/g) || []).filter((k) => !r.body.includes(k)); toast(miss.length ? `Check it: ${miss.join(', ')} is missing from the Spanish` : 'Draft translation added. Read it before you save'); }).catch(() => { btn.disabled = false; btn.textContent = label; notice('The translation did not come back. You can type the Spanish version yourself.'); });
@@ -3451,6 +3448,121 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       } catch (e) { end(); notice('That photo could not be read. Type or dictate what it says.'); }
     }, true);
   }
+
+  // ========== where the data is, and whether it is safe ==========
+  const COUNTS = [['people', 'People'], ['deals', 'Deals'], ['properties', 'Properties'], ['tasks', 'Tasks'], ['appts', 'Appointments'], ['campaigns', 'Campaigns'], ['templates', 'Templates'], ['plans', 'Action plans'], ['intake', 'Lead Inbox items'], ['events', 'Timeline entries'], ['smartLists', 'Saved lists']];
+  const cntOf = (o, k) => (o && Array.isArray(o[k]) ? o[k].length : 0);
+  const realPeople = () => S.people.filter((p) => !p.sample).length;
+  // Replacing or erasing before the cloud has answered would mix old and new records.
+  const cloudSettled = () => ST.mode === 'local' || ST.mode === 'device' || ST.ready;
+  function storageInfo() {
+    if (ST.mode === 'local') return { name: 'This browser only', detail: 'Saved in this browser on this device. It does not sync, and clearing browser data erases it.', ok: false };
+    if (ST.mode === 'device') return { name: 'This device only, cloud unavailable', detail: 'Claude cloud storage is not available in this view. Changes stay on this device until it is.', ok: false };
+    if (!ST.ready) return { name: ST.timedOut ? 'Claude cloud, offline' : 'Claude cloud, connecting', detail: ST.timedOut ? 'The cloud has not answered yet. Changes stay on this device and upload when it does.' : 'Reading your saved data.', ok: false };
+    return { name: 'Claude cloud', detail: 'Saved to your private Claude storage and synced to every device where you open this link.', ok: true };
+  }
+  function syncWarnings() {
+    const w = []; const cloudy = ST.mode !== 'local'; const mins = ST.pendingSince ? (Date.now() - ST.pendingSince) / 60000 : 0;
+    if (cloudy && ST.mode === 'device' && realPeople()) w.push('The cloud is not available here, so what you see and change may not match your other devices.');
+    if (cloudy && ST.mode !== 'device' && ST.pending && (mins >= 2 || (ST.timedOut && !ST.ready))) w.push(`${ST.pending} ${ST.pending === 1 ? 'change has' : 'changes have'} not reached the cloud${ST.pendingSince ? ' since ' + new Date(ST.pendingSince).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : ''}. Keep this page open and do not clear your browser data.`);
+    if (ST.cacheFail) w.push('This browser could not keep a copy of your data, so changes made while offline could be lost if you close the page.');
+    if (cloudy && ST.trimmed) w.push(`${ST.trimmed} of your oldest timeline entries are too much for one cloud record and are only on this device. Download a backup to keep them.`);
+    if (cloudy && ST.unsyncable) w.push(`${ST.unsyncable} ${ST.unsyncable === 1 ? 'record cannot' : 'records cannot'} be saved to the cloud because of a bad ID. They are only on this device. Download a backup and tell Claude.`);
+    return w;
+  }
+  function storeLine() {
+    const i = storageInfo(); const bits = [i.name]; if (ST.mode === 'cloud') { bits.push(ST.lastSync ? 'last sync ' + fmtDateTime(ST.lastSync) : 'not synced yet'); bits.push(ST.pending ? `${ST.pending} waiting to upload` : 'nothing waiting'); }
+    return bits.join(' · ');
+  }
+  function backupAge() {
+    const d = S.settings.lastBackup; if (!d) return { text: 'No backup downloaded yet', due: true, days: null }; const n = Math.max(0, daysBetween(d, todayStr()));
+    return { text: n === 0 ? 'Last backup today' : `Last backup ${n} day${n === 1 ? '' : 's'} ago`, due: n >= 7, days: n };
+  }
+  function makeBackup() {
+    const o = JSON.parse(JSON.stringify(S)); o.settings.lastBackup = todayStr();
+    const counts = {}; COUNTS.forEach(([k]) => { counts[k] = cntOf(o, k); });
+    return Object.assign({ _meta: { app: 'Mendoza CRM', version: 1, exportedAt: new Date().toISOString(), storage: storageInfo().name, waiting: ST.mode === 'local' ? 0 : ST.pending, counts } }, o);
+  }
+  // Counts as a backup only once the file was really handed over.
+  function backupNow(done) {
+    if (!cloudSettled() && !ST.timedOut) { notice('Your saved data is still loading. Wait until the storage line says Claude cloud, then download the backup.'); return; }
+    const o = makeBackup(); const nm = `mendoza-crm-backup-${todayStr()}.json`;
+    CRM.download(nm, JSON.stringify(o, null, 1), 'application/json').then((ok) => {
+      if (!ok) { toast('No backup was saved'); return; }
+      S.settings.lastBackup = todayStr(); save(); if (route === 'setup' || route === 'home') softRender();
+      toast(`Saved <b>${esc(nm)}</b>: ${o._meta.counts.people} people, ${o._meta.counts.deals} deals, ${o._meta.counts.events} timeline entries`); if (done) done();
+    }, (e) => notice(e.message));
+  }
+  function readBackup(txt) {
+    let d; try { d = JSON.parse(txt); } catch (e) { return { err: 'It could not be read. The file may be cut short or damaged.' }; }
+    if (!d || typeof d !== 'object' || !Array.isArray(d.people)) return { err: 'It is not a Mendoza CRM backup.' };
+    const meta = d._meta && d._meta.counts ? d._meta : null; const issues = [];
+    if (meta) COUNTS.forEach(([k, l]) => { if (k in meta.counts && meta.counts[k] !== cntOf(d, k)) issues.push(`${l}: the file says ${meta.counts[k]} but holds ${cntOf(d, k)}`); });
+    const noId = COUNTS.reduce((a, [k]) => a + (Array.isArray(d[k]) ? d[k].filter((x) => !x || typeof x !== 'object' || (k !== 'events' && !x.id)).length : 0), 0); if (noId) issues.push(`${noId} record${noId === 1 ? ' looks' : 's look'} damaged`);
+    const ids = new Set(d.people.map((p) => p && p.id)); const lost = (d.events || []).filter((e) => e && !ids.has(e.personId)).length; if (lost) issues.push(`${lost} timeline entr${lost === 1 ? 'y belongs' : 'ies belong'} to people who are not in the file`);
+    return { d, meta, issues };
+  }
+  const countTable = (rows, heads) => `<div class="table-wrap"><table class="rep cnt"><thead><tr><th class="nosort"></th>${heads.map((h) => `<th class="nosort num">${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr class="${r[3] ? 'less' : ''}"><td>${esc(r[0])}</td>${r.slice(1, 1 + heads.length).map((c) => `<td class="num">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  function checkBackup(txt) {
+    const r = readBackup(txt); if (r.err) { notice(`That file is NOT a usable CRM backup. ${r.err} Download a fresh one.`); return; } const d = r.d; const n = (k) => cntOf(d, k);
+    notice(`${r.issues.length ? 'This backup opens, but it has problems. Download a fresh one if you can.\n\n' + r.issues.join('\n') : 'This backup can be restored.'}\n\n${r.meta ? 'Made ' + fmtDateTime(r.meta.exportedAt) + '.\n' : ''}It holds ${n('people')} people, ${n('tasks')} tasks, ${n('appts')} appointments, ${n('deals')} deals (${(d.deals || []).filter((x) => x && x.ct).length} with a Contract Timeline), ${n('properties')} properties, ${n('campaigns')} campaigns, ${n('intake')} Lead Inbox items, ${n('events')} timeline entries, ${n('plans')} plans and ${n('templates')} templates.\n\nYour CRM now has ${S.people.length} people and ${S.deals.length} deals. Nothing was changed.`);
+  }
+  function restoreFlow(txt) {
+    const r = readBackup(txt); if (r.err) { notice(`That file is not a usable CRM backup. ${r.err} Nothing was changed.`); return; }
+    if (!cloudSettled()) { notice('The cloud has not answered yet. Restoring now could mix old and new records, so nothing was changed. Try again when the storage line says Claude cloud.'); return; }
+    const d = r.d; const rows = COUNTS.map(([k, l]) => [l, cntOf(S, k), cntOf(d, k), cntOf(d, k) < cntOf(S, k)]); const less = rows.filter((x) => x[3]).map((x) => `${x[1] - x[2]} fewer ${x[0].toLowerCase()}`); const age = backupAge();
+    modal({ title: 'Restore this backup?', submit: 'Restore', wide: true,
+      body: `<p class="sub lead">${r.meta ? `Made ${esc(fmtDateTime(r.meta.exportedAt))} from ${esc(r.meta.storage || 'the CRM')}.` : 'An older backup with no date inside.'} It replaces everything in your CRM${ST.mode === 'cloud' ? ', on every device' : ''}, including settings. It does not merge.</p>
+        ${r.issues.length ? `<div class="notice warn">This file has problems: ${esc(r.issues.join('; '))}.</div>` : ''}${countTable(rows, ['Now', 'After restore'])}
+        ${less.length ? `<div class="notice warn">You would end up with ${esc(less.join(', '))}. Anything added since this backup is lost.</div>` : ''}
+        <div class="notice ${age.days === 0 ? '' : 'warn'}"><b>Download a current backup first.</b> ${esc(age.text)}. It is the only way back if this is the wrong file. <button type="button" class="btn sm" id="rsBackup">${ic('down')} Download current backup</button></div>`,
+      onOpen(form) { $('#rsBackup', form).onclick = () => backupNow(() => { const b = $('#rsBackup', form); if (b) { b.textContent = 'Current backup downloaded'; b.disabled = true; } }); },
+      onSubmit() {
+        const data = Object.assign({}, d); delete data._meta; const keep = S.settings.lastBackup; const need = COUNTS.map(([k, l]) => [k, l, (Array.isArray(d[k]) ? d[k] : []).filter((x) => x && typeof x === 'object').length]);
+        CRM.replaceAll(data); if (keep && keep > (S.settings.lastBackup || '')) { S.settings.lastBackup = keep; save(); } render();
+        const off = need.filter(([k, , n]) => cntOf(S, k) !== n); if (off.length) setTimeout(() => notice(`The backup was restored, but some counts do not match the file:\n\n${off.map(([k, l, n]) => `${l}: ${n} in the file, ${cntOf(S, k)} now`).join('\n')}`), 0); else toast(`Backup restored: ${S.people.length} people, ${S.deals.length} deals, ${S.events.length} timeline entries`);
+      } });
+  }
+  const SAFE = [
+    ['repo', 'CRM code is in a private GitHub repo', 'Check the repo page: it should say Private next to the name. Your website repo was public when last checked on December 22, 2026. Making it private can take your website offline on a free GitHub plan, so a separate private repo for the CRM is the safer move.'],
+    ['mfa', 'Two-factor authentication is on', 'Turn it on for GitHub, Google and Claude. Save the recovery codes somewhere other than your computer.'],
+    ['ignore', '.gitignore blocks client files', 'The website repo has one that covers backups, exports, spreadsheets, PDFs, secrets and .env files. Copy it into any new repo. It does not remove a file that was already committed.'],
+    ['nodata', 'No real CRM data has ever been committed', 'No backups, spreadsheets, contracts, screenshots with client names, keys or passwords. Deleting a file later does not remove it from GitHub history.'],
+    ['store', 'Backups are kept somewhere private', 'Use an encrypted drive or a private Drive folder that is not shared. A backup file holds every name, phone number and note in plain text.'],
+  ];
+  function safetyCard() {
+    const t = S.settings.safety || {};
+    return `<div class="card" id="safety"><div class="card-h"><h2>Privacy checklist</h2><span class="sub">${SAFE.filter(([k]) => t[k]).length} of ${SAFE.length} checked by you</span></div><div class="card-b">
+      ${SAFE.map(([k, h, d]) => `<label class="tick"><input type="checkbox" data-safe="${k}" ${t[k] ? 'checked' : ''}> <span><b>${h}</b><br><span class="sub">${d}</span></span></label>`).join('')}
+      <details><summary>If you put the CRM on GitHub Pages or Netlify</summary><p class="sub">Anyone with the address can open the page, even when the repo behind it is private. Your records are not in the page: that copy saves only in each visitor's own browser. So it has no login, no sync between your computers, no Gmail or Calendar, and clearing the browser erases it. A hidden address or a password written into the page is not security. Use it for the demo, not for clients.</p></details>
+      <details><summary>If you ever move this out of Claude</summary><p class="sub">You need three things a plain website does not have: a real login, a database on a server, and rules on that server that check who is asking for each record. Supabase or Firebase can do all three. The order that keeps you safe: set up the login with two-factor, write the access rules, prove that a second account sees nothing, import this backup file with fictional data first, compare the record counts, then move real data. Gmail and Calendar would have to be connected again there.</p></details></div></div>`;
+  }
+
+  // ========== template pack and the check before sending ==========
+  const PACK = window.CRMPack || { templates: [], plans: [] };
+  const packMissing = () => ({ t: PACK.templates.filter((x) => !S.templates.some((y) => y.pack === x.pack || y.id === x.id)), p: PACK.plans.filter((x) => !S.plans.some((y) => y.pack === x.pack || y.id === x.id)) });
+  function packCard() {
+    const m = packMissing(); if (!m.t.length && !m.p.length) return '';
+    return `<div class="notice">Your template pack: ${[m.t.length ? `${many(m.t.length, 'template')} in English and Spanish` : '', m.p.length ? many(m.p.length, 'action plan') : ''].filter(Boolean).join(' and ')} ready to add. What you already have is not changed. <button class="btn sm primary" data-addpack>Add them</button></div>`;
+  }
+  function addPack() { const m = packMissing(); S.templates = S.templates.concat(JSON.parse(JSON.stringify(m.t))); S.plans = S.plans.concat(JSON.parse(JSON.stringify(m.p))); save(); render(); toast(`Added ${many(m.t.length, 'template')} and ${many(m.p.length, 'plan')}`); }
+  function setGate(tp) { draft.tpl = tp && (tp.gate || (tp.next && tp.next.title)) ? { id: tp.id, type: tp.type, ok: false, task: true } : null; const el = $('#cGate'); if (el) el.innerHTML = gateHtml(tab); }
+  const gateTpl = (type) => { const g = draft.tpl; return g && g.type === type ? S.templates.find((x) => x.id === g.id) : null; };
+  function gateHtml(type) {
+    const tp = gateTpl(type); if (!tp) return ''; const g = draft.tpl; const nx = tp.next && tp.next.title ? tp.next : null;
+    return `<div class="gate">${tp.gate ? `<div><b>Check before you send:</b> ${esc(tp.gate)}</div><label class="checkline"><input type="checkbox" data-gate="ok" ${g.ok ? 'checked' : ''}> I checked this</label>` : ''}${nx ? `<label class="checkline"><input type="checkbox" data-gate="task" ${g.task ? 'checked' : ''}> Then add a task: ${esc(nx.title)}, ${esc(relDay(addDays(todayStr(), Number(nx.days) || 0)).toLowerCase())}</label>` : ''}</div>`;
+  }
+  const gateStops = (type) => { const tp = gateTpl(type); if (!tp || !tp.gate || draft.tpl.ok) return false; toast('Read the check, then tick "I checked this"'); return true; };
+  function gateDone(p, type) {
+    const tp = gateTpl(type); const g = draft.tpl; if (!tp) return; draft.tpl = null; const nx = tp.next;
+    if (!g.task || !nx || !nx.title || S.tasks.some((x) => x.personId === p.id && !x.done && x.title === nx.title)) return;
+    S.tasks.push({ id: uid(), personId: p.id, title: nx.title, type: nx.type || 'Follow Up', due: addDays(todayStr(), Number(nx.days) || 0), done: false, why: `Next step after "${tp.name}"` });
+  }
+  document.addEventListener('change', (e) => {
+    const g = e.target.closest && e.target.closest('[data-gate]'); if (g && draft.tpl) { draft.tpl[g.dataset.gate] = g.checked; return; }
+    const sf = e.target.closest && e.target.closest('[data-safe]'); if (sf) { S.settings.safety = Object.assign({}, S.settings.safety || {}, { [sf.dataset.safe]: sf.checked ? todayStr() : '' }); save(); const c = $('#safety .card-h .sub'); if (c) c.textContent = `${SAFE.filter(([k]) => S.settings.safety[k]).length} of ${SAFE.length} checked by you`; }
+  });
+  setInterval(() => updateChrome(), 30000);
 
   // ---------- boot ----------
   const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : id === 'deals' ? '<span class="count hidden" data-count="deals"></span>' : id === 'inbox' ? '<span class="count hidden" data-count="inbox"></span>' : '';

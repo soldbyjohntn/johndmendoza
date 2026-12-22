@@ -518,3 +518,11 @@ table.rep tr.total td { font-weight: 600; border-top: 2px solid var(--line-2); }
 @media (max-width: 800px) { .grid.g-6, .facts.six, .stale-by { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .grid.g-6 { align-items: stretch; }
 @media (max-width: 800px) { .row:has([data-qdraft]) { flex-wrap: wrap; } .row:has([data-qdraft]) > .grow { flex: 1 1 calc(100% - 60px); } }
+
+/* ---------- storage status, backups, template checks ---------- */
+.sync span { text-align: left; } .sync small { display: block; font-size: 11px; opacity: .8; } .store-line { display: flex; align-items: center; gap: 6px; margin-top: 4px; } .store-line .ic { width: 15px; height: 15px; flex: none; }
+.store-box { border: 1px solid var(--line); border-left: 4px solid var(--green, #2e7d4f); border-radius: 10px; padding: 14px; margin-bottom: 12px; } .store-box.warn { border-left-color: var(--red); } .facts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cnts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 14px; margin: 8px 0; } .rec-counts summary { cursor: pointer; font-weight: 600; } .cnt tr.less td { color: var(--red); font-weight: 600; }
+.gate { background: var(--gold-l); border-radius: 10px; padding: 10px 12px; margin: 6px 0 10px; } .gate .checkline { margin-top: 6px; } .tpl-when, .tpl-gate { margin-bottom: 8px; } .tpl-gate { margin-top: 8px; }
+#safety details { margin-top: 10px; } #safety summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 800px) { .facts.four, .cnts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

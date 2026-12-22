@@ -1,0 +1,37 @@
+# Never commit client data, exports or secrets. This repo has been public.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*credentials*.json
+*secret*
+
+# CRM backups and exports
+*backup*.json
+mendoza-crm-*.json
+mendoza-crm-*.csv
+Mendoza-CRM-demo.html
+*.csv
+*.xls
+*.xlsx
+*.vcf
+*.mbox
+*.eml
+
+# Contracts and client files (the public website does not use these types)
+*.pdf
+*.doc
+*.docx
+backups/
+exports/
+imports/
+client-data/
+clients/
+private/
+
+# Local clutter
+.DS_Store
+node_modules/
+*.log
