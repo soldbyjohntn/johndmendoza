@@ -90,3 +90,21 @@ This is a tracking aid, not legal advice. Check every date against the signed do
   adds the ones you choose.
 - Changes made to an appointment after it is created are not pushed to Google Calendar (contract deadline reminders are).
 - Reminders and automatic Gmail checks run only while the CRM is open in a browser; the alerts themselves come from Google Calendar.
+
+## Campaigns, listings, tours, documents, nurture and Spanish
+
+- **Campaigns**: `campaigns` records hold spend, reach, audience and dates. People link by campaign name (`person.campaign`); leads, conversations, appointments, listings, contracts, closings and net commission are counted from existing records. First campaign wins.
+- **Response goal**: `settings.replyGoal` (minutes) and `settings.staleBy` (quiet days per stage).
+- **Listings**: `property.listing`, `property.showings` and `property.mkt` (marketing log). Seller updates are drafted only from logged activity and leave out buyer names.
+- **Tours**: appointments carry `propertyId`, `tourId` and `fb` (feedback). Feedback updates `property.shown`.
+- **Documents to chase**: `deal.docs` tracks names, owners, dates and links. Files stay in Dotloop or Drive.
+- **Spanish**: templates carry `subjectEs` and `bodyEs`; people whose `lang` is Spanish get them by default.
+
+### Import contract for promoted owner lists
+
+Settings has "Import template (CSV)". Recognized headers include Segment Name, Campaign, Source File, Source Date, Parcel Number (or APN), Property Address, Owner 1 Name, Contact 1 Phone, Contact 1 Email, Mailing Street, City, State and Zip, Tags, Suppression Status, DealMachine Link and Notes.
+
+- People match by phone, email, or name plus mailing address or property; properties match by parcel, then address.
+- Existing notes, stage, opt-outs, do-not-contact, tasks and typed-in facts are never replaced. The list's segment, file and date are added to `person.prov`.
+- Suppression Status: blank or Clear means none. Values naming a channel (such as "Do not mail") opt that channel out. Anything else, such as DNC, marks the person do not contact.
+- First-touch plans start for at most 50 new people per import, skipping anyone who cannot be contacted.

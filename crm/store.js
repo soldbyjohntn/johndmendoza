@@ -9,7 +9,7 @@ window.CRM = (function () {
   const LOCAL_KEY = 'mendoza-crm-v1';        // website / local-file mode
   const CLOUD_KEY = 'mendoza-crm-cloud-v1';  // cache of cloud data
   const PEND_KEY = 'mendoza-crm-pending-v1'; // paths changed here but not yet confirmed by the cloud
-  const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists', 'intake'];
+  const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists', 'intake', 'campaigns'];
   const KEYS = COLS.concat(['events']);
   const ID_OK = /^[A-Za-z0-9_\-.~:@+]{1,120}$/;
 
