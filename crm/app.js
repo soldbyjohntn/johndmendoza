@@ -73,7 +73,7 @@
 
   // ---------- derived data ----------
   const lastActivity = (p) => p.lastContacted || p.created;
-  const isNewLead = (p) => !p.lastContacted && p.stage === 'Lead';
+  const isNewLead = (p) => !p.lastContacted && p.stage === 'Lead' && !p.prospect;
   const overdueTasks = () => { const t = todayStr(); return S.tasks.filter((x) => !x.done && x.due < t); };
   const dueTodayTasks = () => { const t = todayStr(); return S.tasks.filter((x) => !x.done && x.due === t); };
   const gci = (d) => (Number(d.price) || 0) * (Number(d.commission) || 0) / 100;
@@ -83,13 +83,15 @@
     { id: 'new', name: 'New Leads', test: (p) => isNewLead(p) },
     { id: 'hot', name: 'Hot', test: (p) => p.stage === 'Hot Prospect' },
     { id: 'active', name: 'Active Clients', test: (p) => ['Active Client', 'Under Contract'].includes(p.stage) },
-    { id: 'stale', name: 'Need Follow-Up', test: (p) => !['Trash', 'Closed', 'Past Client'].includes(p.stage) && !isNewLead(p) && daysBetween(localDay(lastActivity(p)), todayStr()) >= (Number(S.settings.staleDays) || 14) },
+    { id: 'stale', name: 'Need Follow-Up', test: (p) => !['Trash', 'Closed', 'Past Client'].includes(p.stage) && !isNewLead(p) && !isProspect(p) && daysBetween(localDay(lastActivity(p)), todayStr()) >= (Number(S.settings.staleDays) || 14) },
     { id: 'nurture', name: 'Nurture', test: (p) => p.stage === 'Nurture' },
-    { id: 'newtoday', name: 'New leads today', test: (p) => p.stage === 'Lead' && localDay(p.created) === todayStr() },
-    { id: 'quiet7', name: 'No contact in 7 days', test: (p) => !['Trash', 'Closed', 'Past Client', 'Sphere'].includes(p.stage) && daysBetween(localDay(lastActivity(p)), todayStr()) >= 7 },
-    { id: 'buyers', name: 'Active buyers', test: (p) => ['Hot Prospect', 'Active Client', 'Under Contract'].includes(p.stage) && p.tags.some((t) => /buyer/i.test(t)) },
+    { id: 'newtoday', name: 'New leads today', test: (p) => p.stage === 'Lead' && !p.prospect && localDay(p.created) === todayStr() },
+    { id: 'quiet7', name: 'No contact in 7 days', test: (p) => !['Trash', 'Closed', 'Past Client', 'Sphere'].includes(p.stage) && !isProspect(p) && daysBetween(localDay(lastActivity(p)), todayStr()) >= 7 },
+    { id: 'buyers', name: 'Active buyers', test: (p) => ['Hot Prospect', 'Active Client', 'Under Contract'].includes(p.stage) && (p.tags.some((t) => /buyer/i.test(t)) || !!p.buy) },
     { id: 'pastcheck', name: 'Past clients to check in with', test: (p) => ['Past Client', 'Closed'].includes(p.stage) && daysBetween(localDay(lastActivity(p)), todayStr()) >= 90 },
-    { id: 'nonext', name: 'No next step', test: (p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !hasNextStep(p) },
+    { id: 'nonext', name: 'No next step', test: (p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !isProspect(p) && !hasNextStep(p) },
+    { id: 'reply', name: 'Needs a reply', test: (p) => !!p.lastReply && p.stage !== 'Trash' && !isNewLead(p) && p.noReply !== p.lastReply && (!p.lastContacted || p.lastReply > p.lastContacted) },
+    { id: 'owners', name: 'Owner prospects', test: (p) => isProspect(p) },
     { id: 'past', name: 'Past Clients', test: (p) => p.stage === 'Past Client' || p.stage === 'Closed' },
     { id: 'trash', name: 'Trash', test: (p) => p.stage === 'Trash' },
   ];
@@ -129,9 +131,9 @@
     const plan = S.plans.find((x) => x.id === planId); const p = person(personId);
     if (!plan || !p) return 0;
     const t = todayStr();
-    const blocked = (st) => (st.type === 'Text' && optedOut(p, 'text')) || (st.type === 'Email' && optedOut(p, 'email')) || (st.type === 'Call' && optedOut(p, 'call')); const skipped = plan.steps.filter(blocked).length;
+    const blocked = (st) => (st.type === 'Text' && optedOut(p, 'text')) || (st.type === 'Email' && optedOut(p, 'email')) || (st.type === 'Call' && optedOut(p, 'call')) || (st.type === 'Text' && isProspect(p) && consent(p, 'text').s !== 'yes'); const skipped = plan.steps.filter(blocked).length;
     plan.steps.filter((st) => !blocked(st)).forEach((st) => S.tasks.push({ id: uid(), personId, title: st.title, type: st.type, due: addDays(t, Number(st.day) || 0), done: false, templateId: st.templateId || '', planId }));
-    if (skipped) logEvent(personId, 'system', `Skipped ${skipped} plan step${skipped === 1 ? '' : 's'} because they opted out of that kind of contact`);
+    if (skipped) logEvent(personId, 'system', `Skipped ${skipped} plan step${skipped === 1 ? '' : 's'} because they opted out of that kind of contact, or have not agreed to texts`);
     p.plans = (p.plans || []).filter((x) => x.planId !== planId).concat([{ planId, applied: new Date().toISOString() }]);
     logEvent(personId, 'system', `Action plan started: ${plan.name} (${plan.steps.length} steps)`);
     return plan.steps.length;
@@ -168,7 +170,7 @@
       const no = $('[data-no]', el); if (no) no.onclick = () => done(null);
       $$('[data-choice]', el).forEach((b) => b.onclick = () => done(o.choices[Number(b.dataset.choice)].value));
       el.addEventListener('mousedown', (e) => { if (e.target === el) done(null); });
-      $('form', el).onsubmit = (e) => { e.preventDefault(); if (!o.input) return done(true); const v = $('input', el).value.trim(); done(v || null); };
+      $('form', el).onsubmit = (e) => { e.preventDefault(); if (!o.input) return done(true); const v = $('input', el).value.trim(); done(v || (o.optional ? '' : null)); };
       setTimeout(() => { const f = $('input', el) || $('[type=submit]', el) || $('[data-choice]', el); if (f) f.focus(); }, 30);
     });
   }
@@ -260,6 +262,13 @@
       <div class="f"><label>Price min</label><input name="priceMin" type="number" inputmode="numeric" value="${esc(p.priceMin)}"></div>
       <div class="f"><label>Price max</label><input name="priceMax" type="number" inputmode="numeric" value="${esc(p.priceMax)}"></div>
       <div class="f full"><label>Areas of interest</label><input name="areas" value="${esc(p.areas)}" placeholder="Sevierville, Pigeon Forge"></div>
+      <div class="f full"><label>Mailing address</label><input name="mailStreet" value="${esc((p.mail || {}).street)}" placeholder="Street" autocomplete="off"></div>
+      <div class="f"><label>Mailing city</label><input name="mailCity" value="${esc((p.mail || {}).city)}" autocomplete="off"></div>
+      <div class="f two"><div><label>State</label><input name="mailState" value="${esc((p.mail || {}).state)}" maxlength="2" autocomplete="off"></div><div><label>ZIP</label><input name="mailZip" value="${esc((p.mail || {}).zip)}" inputmode="numeric" autocomplete="off"></div></div>
+      <div class="f"><label>Language</label><input name="lang" value="${esc(p.lang)}" placeholder="English, Spanish" autocomplete="off"></div>
+      <div class="f"><label>Owner type</label><select name="ownerType">${opts(['Individual', 'Couple', 'Company or trust', 'Estate', 'Builder', 'Investor'], p.ownerType || '', 'Not set')}</select></div>
+      <div class="f"><label>Referred by</label><input name="referredBy" value="${esc(p.referredBy)}" autocomplete="off"></div>
+      <div class="f"><label>Ad or campaign</label><input name="campaign" value="${esc(p.campaign)}" autocomplete="off"></div>
       <div class="f"><label>Prefers to be reached by</label><select name="prefContact">${opts(['Call', 'Text', 'Email'], p.prefContact || '', 'No preference')}</select></div>
       <div class="f"><label>Birthday (MM-DD)</label><input name="birthday" value="${esc(p.birthday)}" placeholder="04-21"></div>
       <div class="f"><label>Closing anniversary (MM-DD)</label><input name="closeAnniversary" value="${esc(p.closeAnniversary)}" placeholder="09-15"></div>
@@ -274,7 +283,7 @@
       stage: d.stage, source: d.source, tags: [...new Set(splitList(d.tags))],
       address: d.address.trim(), timeframe: d.timeframe, propertyType: d.propertyType.trim(),
       priceMin: d.priceMin ? Number(d.priceMin) : '', priceMax: d.priceMax ? Number(d.priceMax) : '',
-      areas: d.areas.trim(), prefContact: d.prefContact || '', birthday: mmdd(d.birthday), closeAnniversary: mmdd(d.closeAnniversary), background: d.background,
+      areas: d.areas.trim(), prefContact: d.prefContact || '', lang: d.lang.trim(), ownerType: d.ownerType, referredBy: d.referredBy.trim(), campaign: d.campaign.trim(), mail: d.mailStreet.trim() || d.mailCity.trim() || d.mailZip.trim() ? { street: d.mailStreet.trim(), city: d.mailCity.trim(), state: d.mailState.trim().toUpperCase(), zip: d.mailZip.trim() } : undefined, birthday: mmdd(d.birthday), closeAnniversary: mmdd(d.closeAnniversary), background: d.background,
     });
   }
   const findDuplicate = (p) => S.people.find((o) => o.id !== p.id && (p.emails.some((e) => o.emails.includes(e)) || p.phones.some((ph) => o.phones.some((x) => digits(x).slice(-10) === digits(ph).slice(-10)))));
@@ -329,7 +338,7 @@
       ['events', 'tasks', 'appts', 'deals'].forEach((k) => { S[k] = S[k].filter((x) => !set.has(x.personId)); });
       S.deals.forEach((d) => { if (Array.isArray(d.people)) d.people = d.people.filter((x) => !set.has(x.personId)); });
       S.people.forEach((o) => { if (Array.isArray(o.relations)) o.relations = o.relations.filter((r) => !set.has(r.personId)); });
-      S.properties.forEach((x) => { if (Array.isArray(x.people)) x.people = x.people.filter((l) => !set.has(l.personId)); });
+      S.properties.forEach((x) => { if (Array.isArray(x.people)) x.people = x.people.filter((l) => !set.has(l.personId)); if (Array.isArray(x.shown)) x.shown = x.shown.filter((l) => !set.has(l.personId)); });
       save(); toast('Deleted');
       if (route.startsWith('person-')) go('people'); else render();
       return true;
@@ -423,18 +432,25 @@
         <div class="f"><label>Closing date</label><input type="date" name="closeDate" value="${esc(dl.closeDate)}"></div>
         <div class="f"><label>Price</label><input type="number" inputmode="numeric" name="price" value="${esc(dl.price)}"></div>
         <div class="f"><label>Commission %</label><input type="number" step="0.01" inputmode="decimal" name="commission" value="${esc(dl.commission)}"></div>
-        <div class="f full"><label>Property</label><select name="propertyId">${opts(S.properties.slice().sort((a, b) => propLabel(a).localeCompare(propLabel(b))).map((x) => ({ value: x.id, label: propLabel(x) + (x.city ? ', ' + x.city : '') })), dl.propertyId || '', 'None linked')}</select></div></div>`,
+        <div class="f full"><label>Property</label><select name="propertyId">${opts(S.properties.slice().sort((a, b) => propLabel(a).localeCompare(propLabel(b))).map((x) => ({ value: x.id, label: propLabel(x) + (x.city ? ', ' + x.city : '') })), dl.propertyId || '', 'None linked')}</select></div></div>
+        <details class="more-fields" ${dl.side || dl.split || dl.fees || dl.refSource || dl.prob || dl.dotloop || dl.drive || dl.lostReason ? 'open' : ''}><summary>Commission, referral and links</summary><div class="form-grid">
+        <div class="f"><label>Side you represent</label><select name="side">${opts(['Buyer', 'Seller', 'Both', 'Referral only'], dl.side || '', 'Not set')}</select></div><div class="f"><label>Referral source</label><input name="refSource" value="${esc(dl.refSource)}" autocomplete="off"></div>
+        <div class="f"><label>Your split %</label><input name="split" type="number" step="0.01" inputmode="decimal" value="${esc(dl.split)}" placeholder="100"></div><div class="f"><label>Fees and referral paid out ($)</label><input name="fees" type="number" inputmode="numeric" value="${esc(dl.fees)}"></div>
+        <div class="f"><label>Chance of closing %</label><input name="prob" type="number" min="0" max="100" inputmode="numeric" value="${esc(dl.prob)}"></div><div class="f"><label>If it was lost, why</label><input name="lostReason" value="${esc(dl.lostReason)}" autocomplete="off"></div>
+        <div class="f"><label>Dotloop link</label><input name="dotloop" value="${esc(dl.dotloop)}" placeholder="https://" inputmode="url" autocomplete="off"></div><div class="f"><label>Drive folder link</label><input name="drive" value="${esc(dl.drive)}" placeholder="https://" inputmode="url" autocomplete="off"></div></div></details>`,
       danger: isNew ? null : { label: 'Delete', onClick: () => { S.deals = S.deals.filter((x) => x.id !== dl.id); save(); if (route.startsWith('deal-')) go('deals'); else render(); } },
       onSubmit(d) {
         if (!d.name.trim()) { toast('Give the deal a name'); return false; }
         const prev = dl.stage; const before = isNew ? null : { name: dl.name, type: dl.type, closeDate: dl.closeDate, price: dl.price, commission: dl.commission, personId: dl.personId, propertyId: dl.propertyId || '' };
         Object.assign(dl, { name: d.name.trim(), personId: d.personId, type: d.type, closeDate: d.closeDate, price: d.price ? Number(d.price) : '', commission: d.commission ? Number(d.commission) : '' });
+        const moreSig = () => JSON.stringify([dl.side, dl.refSource, dl.split, dl.fees, dl.prob, dl.lostReason].map((y) => (y == null ? '' : y))); const more0 = moreSig(); ['side', 'refSource', 'lostReason'].forEach((k) => { dl[k] = d[k].trim(); }); ['split', 'fees', 'prob'].forEach((k) => { dl[k] = num(d[k]); }); ['dotloop', 'drive'].forEach((k) => { dl[k] = okLink(d[k]) ? d[k].trim() : ''; }); const moreCh = more0 !== moreSig();
         if (d.propertyId) dl.propertyId = d.propertyId; else { delete dl.propertyId; const hit = isNew ? findProperty((dl.name.split(':')[1] || '').trim(), '') : null; if (hit) { dl.propertyId = hit.id; setTimeout(() => toast(`Linked to your existing record for <b>${esc(propLabel(hit))}</b>`), 600); } }
         if (before) { const pn = (id) => (person(id) ? fullName(person(id)) : 'none'); const prn = (id) => (id && prop(id) ? propLabel(prop(id)) : 'none'); const ch = [];
           if (before.name !== dl.name) ch.push(`name: ${before.name} → ${dl.name}`); if (before.type !== dl.type) ch.push(`type: ${before.type} → ${dl.type}`);
           if ((before.closeDate || '') !== (dl.closeDate || '')) ch.push(`closing date: ${before.closeDate ? fmtDate(before.closeDate) : 'none'} → ${dl.closeDate ? fmtDate(dl.closeDate) : 'none'}`);
           if (String(before.price) !== String(dl.price)) ch.push(`price: ${money(before.price)} → ${money(dl.price)}`); if (String(before.commission) !== String(dl.commission)) ch.push(`commission: ${before.commission}% → ${dl.commission}%`);
           if (before.personId !== dl.personId) ch.push(`main contact: ${pn(before.personId)} → ${pn(dl.personId)}`); if (before.propertyId !== (dl.propertyId || '')) ch.push(`property: ${prn(before.propertyId)} → ${prn(dl.propertyId)}`);
+          if (moreCh) ch.push('commission, referral or probability details updated');
           if (ch.length) audit(dl, 'Deal edited. ' + ch.join('; ')); }
         if (isNew) { dl.stage = d.stage; dl.created = new Date().toISOString(); dl.stageHist = [{ stage: dl.stage, at: dl.created }]; audit(dl, `Deal created in stage ${dl.stage}`); if (dl.stage === 'Closed' && !dl.closeDate) dl.closeDate = todayStr(); S.deals.push(dl); if (dl.personId) logEvent(dl.personId, 'system', `Deal created: ${dl.name}`); dealSideEffects(dl); }
         else if (prev !== d.stage) moveDeal(dl, d.stage, true);
@@ -509,7 +525,7 @@
     $$('[data-count=tasks]').forEach((el) => { el.textContent = od; el.classList.toggle('hidden', !od); });
     const at = attention(); const dn = at.overdue.length + at.today.length;
     $$('[data-count=deals]').forEach((el) => { el.textContent = dn; el.classList.toggle('hidden', !dn); });
-    $$('[data-nav=inbox]').forEach((el) => el.classList.toggle('hidden', !has.gmail));
+    const iq = pendingIntake().length; $$('[data-count=inbox]').forEach((el) => { el.textContent = iq; el.classList.toggle('hidden', !iq); });
     const si = statusInfo();
     $('#syncStatus').className = 'sync ' + si.cls; $('#syncStatus').innerHTML = ic(si.icon) + `<span>${esc(si.text)}</span>`;
     const b = $('#banner'); b.classList.toggle('hidden', !ST.error); b.textContent = ST.error || '';
@@ -585,10 +601,11 @@
       ${realPeople >= 5 && (bkDays === null || bkDays >= 7) ? `<div class="notice">${bkDays === null ? 'You have not downloaded a backup yet.' : `Your last backup was ${bkDays} days ago.`} <a href="#setup">Download one in Settings</a></div>` : ''}
       ${homeNotices()}
       <div class="chips home-views">${views}${has.gmail ? `<button class="btn sm" id="chkReplies">${ic('mail')} Check Gmail for replies</button>` : ''}</div>
+      ${replyCard((p, meta) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${meta}</div></div>${acts(p)}<button class="btn sm" data-noreply="${p.id}">No reply needed</button></div>`)}
       ${homeAttention()}
       <div class="grid g-2">
         <div class="card"><div class="card-h"><h2>New leads</h2><span class="sub">Not contacted yet</span><div class="spacer"></div>${has.gmail ? `<a class="btn sm" href="#inbox">${ic('inbox')} Check Gmail</a>` : ''}</div>
-          ${newLeads.length ? newLeads.slice(0, 6).map((p) => personRow(p, `${esc(p.source || 'No source')} · came in ${ago(p.created).toLowerCase()}`, true)).join('') + (newLeads.length > 6 ? `<a class="row more" href="#people" data-list="new">See all ${newLeads.length}</a>` : '') : '<div class="empty">Every new lead has been contacted.</div>'}
+          ${newLeads.length ? newLeads.slice(0, 6).map((p) => personRow(p, `${esc(p.source || 'No source')} · came in ${ago(p.created).toLowerCase()}`, true)).join('') + (newLeads.length > 6 ? `<a class="row more" href="#people" data-list="new">See all ${newLeads.length}</a>` : '') : '<div class="empty">Every new lead has been contacted.</div>'}${S.people.some(isProspect) ? `<a class="row more" href="#people" data-list="owners">${S.people.filter(isProspect).length} imported owners to reach</a>` : ''}
         </div>
         <div class="card"><div class="card-h"><h2>Due today</h2><div class="spacer"></div><button class="btn sm" data-newtask>${ic('plus')} Task</button></div>
           ${due.length ? due.slice(0, 7).map((x) => taskRow(x)).join('') + (due.length > 7 ? `<a class="row more" href="#tasks">See all ${due.length}</a>` : '') : '<div class="empty">Nothing due today.</div>'}
@@ -612,6 +629,7 @@
           ${recent.length ? recent.map((e) => { const p = person(e.personId); return `<div class="row" ${p ? `data-open="${p.id}"` : ''}><span class="ev-ico ${esc(e.type)} sm">${ic(evIcon[e.type] || 'note')}</span><div class="grow"><div class="t reg">${p ? `<b>${esc(fullName(p))}</b>: ` : ''}${esc(((e.outcome ? e.outcome + '. ' : '') + (e.subject ? e.subject + '. ' : '') + (e.body || evLabel[e.type] || '')).slice(0, 110))}</div><div class="m">${ago(e.date)}</div></div></div>`; }).join('') : '<div class="empty">No activity yet.</div>'}
         </div>
       </div>`;
+    $$('[data-paste]', view()).forEach((b) => b.onclick = pasteIntake);
     const rm = $('#rmSample'); if (rm) rm.onclick = removeSampleFlow;
     const cr = $('#chkReplies'); if (cr) cr.onclick = () => checkReplies(cr);
   }
@@ -621,7 +639,7 @@
 
   // ---------- People ----------
   const LS = { list: 'all', smart: null, f: {}, sort: 'created', dir: -1, selected: new Set(), order: [], label: 'Everyone' };
-  function setList(id) { LS.list = id; LS.smart = null; LS.f = {}; LS.selected.clear(); }
+  function setList(id) { LS.cap = 0; LS.list = id; LS.smart = null; LS.f = {}; LS.selected.clear(); }
   function renderPeople() {
     const s = S.settings; const f = LS.f;
     const smart = LS.smart && S.smartLists.find((x) => x.id === LS.smart);
@@ -654,13 +672,13 @@
       ${sel.size ? `<div class="bulkbar"><b>${sel.size} selected</b>
         <select data-bulk="stage" aria-label="Set stage">${opts(s.stages, '', 'Set stage')}</select>
         <select data-bulk="plan" aria-label="Start action plan">${opts(S.plans.map((x) => ({ value: x.id, label: x.name })), '', 'Start action plan')}</select>
-        <button class="btn sm" data-bulk-tag>Add tag</button><button class="btn sm" data-bulk-trash>Move to Trash</button><button class="btn sm" data-bulk-delete>Delete</button>
+        <button class="btn sm" data-bulk-tag>Add tag</button><button class="btn sm" data-bulk-calls>Call list</button><button class="btn sm" data-bulk-mail>Mailing list file</button><button class="btn sm" data-bulk-ads>Ad audience file</button><button class="btn sm" data-bulk-trash>Move to Trash</button><button class="btn sm" data-bulk-delete>Delete</button>
         <div class="spacer"></div><button class="btn sm" data-bulk-clear>Clear</button></div>` : ''}
       <div class="card table-wrap"><table class="people">
         <thead><tr><th class="nosort cb"><input type="checkbox" data-selall aria-label="Select all" ${rows.length && rows.every((r) => sel.has(r.id)) ? 'checked' : ''}></th>
           <th data-sort="name">Name${arrow('name')}</th><th data-sort="stage">Stage${arrow('stage')}</th><th class="nosort hide-sm">Phone</th><th class="nosort hide-md">Email</th>
           <th data-sort="source" class="hide-md">Source${arrow('source')}</th><th class="nosort hide-md">Tags</th><th data-sort="contacted">Last contact${arrow('contacted')}</th><th data-sort="created" class="hide-sm">Added${arrow('created')}</th><th class="nosort hide-sm"></th></tr></thead>
-        <tbody>${rows.map((p) => `<tr class="${sel.has(p.id) ? 'sel' : ''}" data-open="${p.id}">
+        <tbody>${rows.slice(0, LS.cap || 200).map((p) => `<tr class="${sel.has(p.id) ? 'sel' : ''}" data-open="${p.id}">
           <td class="cb"><input type="checkbox" data-sel="${p.id}" aria-label="Select ${esc(fullName(p))}" ${sel.has(p.id) ? 'checked' : ''}></td>
           <td class="name"><a href="#person-${p.id}">${esc(fullName(p))}</a>${isNewLead(p) ? ' <span class="badge red">New</span>' : ''}</td>
           <td>${stageBadge(p.stage)}</td>
@@ -670,7 +688,8 @@
           <td class="hide-md">${p.tags.slice(0, 2).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}${p.tags.length > 2 ? `<span class="sub">+${p.tags.length - 2}</span>` : ''}</td>
           <td class="nw">${ago(p.lastContacted)}</td><td class="hide-sm sub nw">${fmtDate(localDay(p.created))}</td>
           <td class="nw hide-sm">${contactBtns(p)}</td></tr>`).join('') || `<tr><td colspan="10" class="empty">${S.people.length ? 'No one matches this list.' : 'No people yet.'} <a href="#" data-add>Add a person</a></td></tr>`}</tbody>
-      </table></div>`;
+      </table>${rows.length > (LS.cap || 200) ? `<div class="row"><button class="btn sm" data-morerows>Show more (${rows.length - (LS.cap || 200)} not shown)</button></div>` : ''}</div>`;
+    const mr = $('[data-morerows]', view()); if (mr) mr.onclick = () => { LS.cap = (LS.cap || 200) + 300; render(); };
     const v = view();
     $$('[data-setlist]', v).forEach((b) => b.onclick = () => { setList(b.dataset.setlist); render(); });
     $$('[data-smart]', v).forEach((b) => b.onclick = () => { const sl = S.smartLists.find((x) => x.id === b.dataset.smart); if (!sl) return; setList('all'); LS.smart = sl.id; LS.f = Object.assign({}, sl.filter); render(); });
@@ -693,6 +712,7 @@
       $('[data-bulk=stage]', v).onchange = (e) => { const stg = e.target.value; if (!stg) return; e.target.blur(); sel.forEach((id) => { const p = person(id); if (p) setStage(p, stg); }); save(); toast(`Updated ${sel.size} ${sel.size === 1 ? 'person' : 'people'}`); render(); };
       $('[data-bulk=plan]', v).onchange = (e) => { const pid = e.target.value; if (!pid) return; e.target.blur(); sel.forEach((id) => applyPlan(id, pid)); save(); toast(`Action plan started for ${sel.size} ${sel.size === 1 ? 'person' : 'people'}`); render(); };
       on('[data-bulk-tag]', () => ask(`Add a tag to ${sel.size} ${sel.size === 1 ? 'person' : 'people'}:`, { input: true, ok: 'Add tag' }).then((tg) => { if (!tg) return; sel.forEach((id) => { const p = person(id); if (p && !p.tags.includes(tg)) p.tags.push(tg); }); save(); render(); }));
+      on('[data-bulk-calls]', () => startCalls([...sel])); on('[data-bulk-mail]', () => exportMail([...sel])); on('[data-bulk-ads]', () => exportAds([...sel]));
       on('[data-bulk-trash]', () => { sel.forEach((id) => { const p = person(id); if (p) setStage(p, 'Trash'); }); const n = sel.size; sel.clear(); save(); render(); toast(`Moved ${n} to Trash`); });
       on('[data-bulk-delete]', () => deletePeople([...sel]).then((ok) => { if (ok) { sel.clear(); render(); } }));
       on('[data-bulk-clear]', () => { sel.clear(); render(); });
@@ -700,10 +720,10 @@
   }
 
   // ----- CSV -----
-  const CSV_COLS = ['First Name', 'Last Name', 'Phone', 'Email', 'Stage', 'Source', 'Tags', 'Address', 'Timeframe', 'Price Min', 'Price Max', 'Property Type', 'Areas', 'Last Contacted', 'Created', 'Background', 'Email Permission', 'Text Permission', 'Call Permission'];
+  const CSV_COLS = ['First Name', 'Last Name', 'Phone', 'Email', 'Stage', 'Source', 'Tags', 'Address', 'Timeframe', 'Price Min', 'Price Max', 'Property Type', 'Areas', 'Last Contacted', 'Created', 'Background', 'Email Permission', 'Text Permission', 'Call Permission', 'Mail Permission', 'Ad Permission'].concat(['Do Not Contact', 'Mailing Street', 'Mailing City', 'Mailing State', 'Mailing Zip', 'Language']);
   function csvCell(v) { v = String(v == null ? '' : v); if (/^[=+\-@]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; }
   function exportCSV(rows) {
-    const lines = [CSV_COLS.join(',')].concat(rows.map((p) => [p.firstName, p.lastName, p.phones.map(fmtPhone).join('; '), p.emails.join('; '), p.stage, p.source, p.tags.join('; '), p.address, p.timeframe, p.priceMin, p.priceMax, p.propertyType, p.areas, p.lastContacted || '', p.created, p.background].concat(CHANNELS.map(([ch]) => { const c = consent(p, ch); return c.s ? `${consentText(c)}${c.at ? ' ' + c.at : ''}${c.how ? ' (' + c.how + ')' : ''}` : ''; })).map(csvCell).join(',')));
+    const lines = [CSV_COLS.join(',')].concat(rows.map((p) => [p.firstName, p.lastName, p.phones.map(fmtPhone).join('; '), p.emails.join('; '), p.stage, p.source, p.tags.join('; '), p.address, p.timeframe, p.priceMin, p.priceMax, p.propertyType, p.areas, p.lastContacted || '', p.created, p.background].concat(CHANNELS.map(([ch]) => { const c = consent(p, ch); return c.s ? `${consentText(c)}${c.at ? ' ' + c.at : ''}${c.how ? ' (' + c.how + ')' : ''}` : ''; })).concat([p.dnc ? p.dnc.why || 'Yes' : '', p.mail ? p.mail.street : '', p.mail ? p.mail.city : '', p.mail ? p.mail.state : '', p.mail ? p.mail.zip : '', p.lang || '']).map(csvCell).join(',')));
     saveFile(`crm-people-${todayStr()}.csv`, lines.join('\n'), 'text/csv');
   }
   function parseCSV(text) {
@@ -726,28 +746,6 @@
     const old = $('#filePick'); if (old) old.remove();
     document.body.appendChild(inp); inp.click();
   }
-  function importCSV() {
-    pickFile('.csv,text/csv', (text) => {
-      const rows = parseCSV(text); if (rows.length < 2) { notice('No rows found in that file. It needs a header row and at least one person.'); return; }
-      const head = rows[0].map((h) => h.trim().toLowerCase());
-      const col = (...names) => head.findIndex((h) => names.includes(h));
-      const ix = { first: col('first name', 'firstname', 'first'), last: col('last name', 'lastname', 'last'), name: col('name', 'full name'), phone: col('phone', 'phone number', 'mobile', 'cell', 'phones', 'phone 1'), email: col('email', 'email address', 'emails', 'email 1'), stage: col('stage', 'status'), source: col('source', 'lead source'), tags: col('tags', 'tag'), address: col('address', 'property address'), timeframe: col('timeframe'), notes: col('background', 'notes', 'note') };
-      if (ix.first < 0 && ix.last < 0 && ix.name < 0 && ix.email < 0 && ix.phone < 0) { notice('This file needs a header row with columns like First Name, Last Name, Phone and Email.'); return; }
-      let added = 0, dupes = 0;
-      rows.slice(1).forEach((r) => {
-        const g = (k) => (ix[k] >= 0 ? (r[ix[k]] || '').trim().replace(/^'(?=[=+\-@])/, '') : '');
-        let first = g('first'), last = g('last');
-        if (!first && !last && g('name')) { const parts = g('name').split(/\s+/); first = parts.shift(); last = parts.join(' '); }
-        if (!first && !last && !g('email') && !g('phone')) return;
-        const p = { id: uid(), firstName: first, lastName: last, phones: g('phone').split(/[;,/]/).map(digits).filter(Boolean), emails: g('email').split(/[;,]/).map((e) => e.trim().toLowerCase()).filter(Boolean), stage: S.settings.stages.find((x) => x.toLowerCase() === g('stage').toLowerCase()) || 'Lead', source: g('source'), tags: g('tags').split(/[;,]/).map((x) => x.trim()).filter(Boolean), address: g('address'), timeframe: g('timeframe') || 'Unknown', background: g('notes'), plans: [], created: new Date().toISOString(), lastContacted: null, priceMin: '', priceMax: '', propertyType: '', areas: '', birthday: '', closeAnniversary: '' };
-        if (findDuplicate(p)) { dupes++; return; }
-        S.people.push(p); added++;
-      });
-      if (added) S.settings.onboarded = true;
-      save(); render(); notice(`Imported ${added} ${added === 1 ? 'person' : 'people'}.${dupes ? ` Skipped ${dupes} already in your CRM.` : ''}`);
-    });
-  }
-
   // ---------- Person ----------
   let tab = 'note';
   const draft = { pid: null, note: '', call: '', text: '', email: '', subject: '' };
@@ -798,7 +796,8 @@
           ${field('Email', p.emails.length ? p.emails.map((e) => esc(e)).join('<br>') : '—')}
           ${field('Source', esc(p.source || '—'))}
           ${field('Tags', p.tags.map((tg) => `<span class="tag">${esc(tg)}<button data-rmtag="${esc(tg)}" aria-label="Remove tag ${esc(tg)}">×</button></span>`).join('') + `<button class="btn sm ghost" data-addtag>${ic('plus')} Tag</button>`)}
-          ${p.address ? field('Address', esc(p.address)) : ''}
+          ${isProspect(p) ? field('Owner prospect', 'Imported. They have not contacted you') : ''}
+          ${p.address ? field('Address', esc(p.address)) : ''}${p.mail ? field('Mailing address', esc(mailLine(p.mail))) : ''}${p.lang ? field('Language', esc(p.lang)) : ''}${p.ownerType ? field('Owner type', esc(p.ownerType)) : ''}${p.referredBy ? field('Referred by', esc(p.referredBy)) : ''}${p.campaign ? field('Campaign', esc(p.campaign)) : ''}
           ${p.propertyType || p.priceMin || p.priceMax ? field('Looking for', `${esc(p.propertyType || '')}${p.priceMin || p.priceMax ? `${p.propertyType ? ' · ' : ''}${p.priceMin && p.priceMax ? money(p.priceMin) + ' to ' + money(p.priceMax) : p.priceMax ? 'Up to ' + money(p.priceMax) : money(p.priceMin) + ' and up'}` : ''}`) : ''}
           ${p.areas ? field('Areas', esc(p.areas)) : ''}
           ${p.timeframe && p.timeframe !== 'Unknown' ? field('Timeframe', esc(p.timeframe)) : ''}
@@ -807,14 +806,14 @@
           <div class="field actions"><button class="btn sm" data-edit>${ic('edit')} Edit details</button><button class="btn sm ghost" data-merge>${ic('swap')} Merge duplicate</button>${p.stage !== 'Trash' ? `<button class="btn sm ghost" data-trash>${ic('trash')} Move to Trash</button>` : ''}</div>
         </div></div>
         <div class="center">
-          ${CHANNELS.some(([ch]) => optedOut(p, ch)) ? `<div class="notice warn">Opted out of ${esc(CHANNELS.filter(([ch]) => optedOut(p, ch)).map((x) => x[1].toLowerCase()).join(' and '))}. Sending that way from the CRM is blocked.</div>` : ''}${nextStepHtml(p)}
+          ${p.dnc ? `<div class="notice warn">Do not contact${p.dnc.why ? ': ' + esc(p.dnc.why) : ''}. Marked ${fmtDate(p.dnc.at)}. Sending from the CRM is blocked and they are left out of every list you export for outreach.</div>` : CHANNELS.some(([ch]) => optedOut(p, ch)) ? `<div class="notice warn">Opted out of ${esc(CHANNELS.filter(([ch]) => optedOut(p, ch)).map((x) => x[1].toLowerCase()).join(' and '))}. Sending that way from the CRM is blocked.</div>` : ''}${nextStepHtml(p)}
           <div class="card composer">
             <div class="tabs" role="tablist">${['note', 'call', 'text', 'email'].map((k) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-tab="${k}">${ic(evIcon[k])} ${cap(k)}</button>`).join('')}</div>
             <div class="composer-b">${composer}</div>
           </div>
           <div class="card timeline"><div class="card-h"><h2>Timeline</h2><span class="sub">${evs.length} ${evs.length === 1 ? 'entry' : 'entries'}</span><div class="spacer"></div>${has.gmail && em ? `<button class="btn sm" data-syncmail>${ic('refresh')} Get emails from Gmail</button>` : ''}</div>
             ${evs.length ? evs.map((e) => `<div class="ev"><div class="ev-ico ${esc(e.type)}">${ic(evIcon[e.type] || 'note')}</div><div class="grow">
-              <div class="h"><b>${esc(evLabel[e.type] || e.type)}</b>${e.dir === 'in' && e.type === 'email' ? ' · <span class="badge green">Received</span>' : e.via === 'gmail-sync' ? ' · sent (from Gmail)' : ''}${e.outcome ? ` · ${esc(e.outcome)}` : ''}${e.via === 'gmail' ? ' · sent with Gmail' : ''} · ${fmtDateTime(e.date)}</div>
+              <div class="h"><b>${esc(evLabel[e.type] || e.type)}</b>${e.dir === 'in' ? ' · <span class="badge green">Received</span>' : e.via === 'gmail-sync' ? ' · sent (from Gmail)' : ''}${e.outcome ? ` · ${esc(e.outcome)}` : ''}${e.via === 'gmail' ? ' · sent with Gmail' : ''} · ${fmtDateTime(e.date)}</div>
               ${e.subject ? `<div class="subj">${esc(e.subject)}</div>` : ''}<div class="body">${esc(e.body)}</div></div>
               <button class="icon-btn del" data-delev="${esc(e.id)}" aria-label="Delete entry" title="Delete">${ic('trash')}</button></div>`).join('') : '<div class="empty">Nothing here yet. Log a call or add a note above.</div>'}
           </div>
@@ -830,6 +829,7 @@
             ${(p.plans || []).map((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); return pl ? `<div class="row"><div class="grow"><div class="t">${esc(pl.name)}</div><div class="m">Started ${fmtDate(localDay(ap.applied))} · ${S.tasks.filter((x) => x.personId === p.id && x.planId === pl.id && !x.done).length} steps left${planRule(pl).stopOnReply ? ' · stops if they reply' : ''}</div></div><button class="btn sm" data-snoozeplan="${esc(pl.id)}" title="Push every remaining step back 7 days">Snooze 7d</button><button class="btn sm danger" data-stopplan="${esc(pl.id)}">Stop</button></div>` : ''; }).join('')}
             <div class="card-b"><select data-applyplan class="wide-sel" aria-label="Start an action plan">${opts(S.plans.filter((pl) => !(p.plans || []).some((x) => x.planId === pl.id)).map((x) => ({ value: x.id, label: x.name })), '', 'Start an action plan')}</select></div>
           </div>
+          ${criteriaCard(p)}
           ${relationsCard(p)}
           ${propsCard(p)}
           ${consentCard(p)}
@@ -1029,23 +1029,23 @@
       const bodyText = String(m.plaintextBody || m.snippet || '');
       const lead = parseLead(bodyText, portal ? { portal } : { senderEmail: sender, senderName: dn });
       const site = /marketing package|land value|cabin worth|off-market|run my numbers|upcoming inventory/i.test(m.subject || '');
-      addPerson({ firstName: lead.firstName, lastName: lead.lastName, emails: lead.emails, phones: lead.phones, tags: [], stage: 'Lead', source: portal || (site ? 'Website' : 'Email') }, (p) => {
+      lead.source = portal || (site ? 'Website' : 'Email');
+      handleIntake({ id: 'gmail', at: m.date && !isNaN(new Date(m.date)) ? new Date(m.date).toISOString() : new Date().toISOString(), from: 'Email', campaign: '', raw: [m.subject || '', bodyText.trim()].filter(Boolean).join('\n\n').slice(0, 6000) }, { lead, done: () => markHandled(th.id), log: (p) => {
         logEvent(p.id, 'system', `Lead email received ${fmtDateTime(m.date)}\n${bodyText.trim().slice(0, 1500)}`, { subject: String(m.subject || '') });
-        if (m.date && !isNaN(new Date(m.date))) p.created = new Date(m.date).toISOString();
-        markHandled(th.id);
-      });
+      } });
     }, (e) => { btn.disabled = false; btn.textContent = 'Add as lead'; notice(CRM.toolError(e, 'Gmail')); });
   }
   function renderInbox() {
-    if (!has.gmail) { view().innerHTML = `<div class="view-head"><h1>Lead Inbox</h1></div><div class="card empty big">${ic('inbox')}<p>The Lead Inbox reads new inquiries from your Gmail.<br>It works when you open this CRM inside Claude with Gmail connected.</p></div>`; return; }
+    if (!has.gmail) { view().innerHTML = `<div class="view-head"><div><h1>Lead Inbox</h1><div class="sub">Messages from anywhere, waiting to become leads</div></div><div class="spacer"></div><button class="btn primary" data-paste>${ic('plus')} Paste a message</button></div>${intakeCard()}<p class="sub hint-line">New Gmail inquiries also show here when you open this CRM inside Claude with Gmail connected.</p>`; wireIntake(view()); return; }
     const handled = new Set(S.settings.handledThreads || []);
     const known = new Set(); S.people.forEach((p) => p.emails.forEach((e) => known.add(normEmail(e))));
     const list = (IB.threads || []).filter((t) => !handled.has(t.id));
     view().innerHTML = `
-      <div class="view-head"><div><h1>Lead Inbox</h1><div class="sub">New inquiries from your Gmail. Add the real leads and dismiss the rest.</div></div><div class="spacer"></div>
+      <div class="view-head"><div><h1>Lead Inbox</h1><div class="sub">Messages from anywhere, waiting to become leads. Nothing is added until you choose it.</div></div><div class="spacer"></div><button class="btn" data-paste>${ic('plus')} Paste a message</button>
         <button class="btn primary" id="ibCheck" ${IB.loading ? 'disabled' : ''}>${ic('refresh')} ${IB.loading ? 'Checking' : IB.threads ? 'Check again' : 'Check Gmail'}</button></div>
       ${IB.error ? `<div class="notice warn">${esc(IB.error)}</div>` : ''}
-      <div class="card">
+      ${intakeCard()}
+      <div class="card"><div class="card-h"><h2>From Gmail</h2></div>
         ${IB.loading ? '<div class="empty"><div class="spinner"></div>Reading your inbox</div>'
         : !IB.threads ? `<div class="empty big">${ic('inbox')}<p>Check Gmail to see recent emails that may be leads.<br>Nothing is added to your CRM until you choose it.</p></div>`
         : list.length ? list.map((th) => { const m = th.messages[0]; const dn = ((m.addressDisplayNames || []).find((a) => a.emailAddress === m.sender) || {}).displayName || m.sender || 'Unknown sender'; const isKnown = known.has(normEmail(m.sender));
@@ -1056,7 +1056,7 @@
       </div>
       ${IB.at ? `<p class="sub hint-line">Checked at ${IB.at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}. Showing Gmail search <code>${esc(S.settings.leadQuery)}</code>. Change it in <a href="#setup">Settings</a>.</p>` : ''}`;
     const v = view();
-    $('#ibCheck', v).onclick = checkGmail;
+    wireIntake(v); $('#ibCheck', v).onclick = checkGmail;
     $$('[data-ibadd]', v).forEach((b) => b.onclick = () => addFromThread(IB.threads.find((t) => t.id === b.dataset.ibadd), b));
     $$('[data-ibskip]', v).forEach((b) => b.onclick = () => { markHandled(b.dataset.ibskip); save(); render(); });
   }
@@ -1067,7 +1067,7 @@
     const t = todayStr(); const from = addDays(t, -repDays); const s = S.settings;
     const evs = S.events.filter((e) => localDay(e.date) > from);
     const count = (fn) => evs.filter(fn).length;
-    const newP = S.people.filter((p) => localDay(p.created) > from && p.stage !== 'Trash' && !(p.tags || []).includes('Deal contact'));
+    const newP = S.people.filter((p) => localDay(p.created) > from && p.stage !== 'Trash' && !isProspect(p) && !(p.tags || []).includes('Deal contact'));
     const firstTouch = {}; S.events.forEach((e) => { if (['call', 'text', 'email'].includes(e.type) && (!firstTouch[e.personId] || e.date < firstTouch[e.personId])) firstTouch[e.personId] = e.date; });
     const waits = newP.map((p) => firstTouch[p.id] ? (new Date(firstTouch[p.id]) - new Date(p.created)) / 3600000 : null).filter((x) => x != null && x >= 0).sort((a, b) => a - b);
     const med = waits.length ? waits[Math.floor(waits.length / 2)] : null;
@@ -1226,7 +1226,7 @@
     on('[data-rmsample]', removeSampleFlow);
     on('[data-sample]', () => { CRM.start(true); toast('Sample data added'); render(); });
     on('[data-clearall]', () => ask('Erase ALL people, tasks, appointments, deals, properties and history? Your settings, templates and action plans are kept. This cannot be undone, so download a backup first if you are unsure.', { ok: 'Erase everything', danger: true }).then((ok) => {
-      if (!ok) return; ['people', 'events', 'tasks', 'appts', 'deals', 'properties', 'smartLists'].forEach((k) => { S[k] = []; }); save(); toast('Everything erased'); render();
+      if (!ok) return; ['people', 'events', 'tasks', 'appts', 'deals', 'properties', 'intake', 'smartLists'].forEach((k) => { S[k] = []; }); save(); toast('Everything erased'); render();
     }));
   }
 
@@ -1414,7 +1414,7 @@
     const p = person(d.personId); const ct = d.ct && Array.isArray(d.ct.items) ? d.ct : null;
     const head = `<div class="crumbs"><a href="#deals">${ic('left')} Deals</a></div>
       <div class="card deal-head"><div class="grow"><h1>${esc(d.name)}</h1>
-        <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}${dealPropLine(d)}</div></div>
+        <div class="sub">${stageBadge(d.stage)} ${esc(d.type || '')} · ${money(d.price)}${d.closeDate ? ' · closing ' + fmtDate(d.closeDate) : ''}${p ? ` · <a href="#person-${p.id}">${esc(fullName(p))}</a>` : ''}${dealPropLine(d)}</div>${d.side || d.split || d.fees || d.prob || okLink(d.dotloop) || okLink(d.drive) ? `<div class="sub">${[d.side ? esc(d.side === 'Both' ? 'Both sides' : d.side === 'Referral only' ? d.side : d.side + ' side') : '', d.split || d.fees ? 'Net to you ' + money(gci(d) * (d.split ? Number(d.split) / 100 : 1) - (Number(d.fees) || 0)) : '', d.prob ? esc(d.prob) + '% likely' : '', okLink(d.dotloop) ? `<a href="${esc(d.dotloop)}" target="_blank" rel="noopener noreferrer">Dotloop</a>` : '', okLink(d.drive) ? `<a href="${esc(d.drive)}" target="_blank" rel="noopener noreferrer">Drive folder</a>` : ''].filter(Boolean).join(' · ')}</div>` : ''}</div>
         <button class="btn" data-editdeal>${ic('edit')} Edit deal</button></div>${dealNextHtml(d)}${dealExtras(d)}`;
     if (!ct) {
       view().innerHTML = head + `<div class="card welcome ct-start"><h2>Contract Timeline</h2>
@@ -1866,7 +1866,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   const openStage = (p) => !['Trash', 'Closed', 'Past Client'].includes(p.stage);
   const nextTask = (pid) => S.tasks.filter((x) => x.personId === pid && !x.done).sort((a, b) => a.due.localeCompare(b.due))[0];
   const hasNextStep = (p) => !!nextTask(p.id) || S.appts.some((a) => a.personId === p.id && a.start.slice(0, 10) >= todayStr());
-  const noNextStep = () => S.people.filter((p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !hasNextStep(p)).sort((a, b) => lastActivity(a).localeCompare(lastActivity(b)));
+  const noNextStep = () => S.people.filter((p) => openStage(p) && p.stage !== 'Sphere' && !isNewLead(p) && !isProspect(p) && !hasNextStep(p)).sort((a, b) => lastActivity(a).localeCompare(lastActivity(b)));
   function taskWhy(x) {
     const pl = x.planId && S.plans.find((y) => y.id === x.planId);
     if (pl) { const st = (pl.steps || []).find((s) => s.title === x.title); return `Step of the "${pl.name}" plan${st ? ` (day ${st.day})` : ''}`; }
@@ -1890,6 +1890,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   }
   // They answered: stop plans that say to stop on a reply, and make sure a reply is on the list.
   function heardFrom(p, how) {
+    delete p.prospect;
     const stopped = [];
     (p.plans || []).slice().forEach((ap) => { const pl = S.plans.find((x) => x.id === ap.planId); if (pl && planRule(pl).stopOnReply) { stopPlan(p.id, pl.id, how === 'email' ? 'they replied by email' : 'you talked'); stopped.push(pl.name); } });
     if (how === 'email' && !S.tasks.some((x) => x.personId === p.id && !x.done && x.auto === 'reply')) S.tasks.push({ id: uid(), personId: p.id, title: `Reply to ${p.firstName || fullName(p)}`, type: 'Email', due: todayStr(), done: false, auto: 'reply', why: 'They emailed you and it has not been answered from the CRM' });
@@ -1978,6 +1979,10 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     if ((!keep.timeframe || keep.timeframe === 'Unknown') && gone.timeframe) keep.timeframe = gone.timeframe;
     if (gone.background && gone.background !== keep.background) keep.background = [keep.background, gone.background].filter(Boolean).join('\n\n');
     if (gone.created < keep.created) keep.created = gone.created;
+    ['lang', 'ownerType', 'referredBy', 'campaign', 'dnc', 'mail'].forEach((k) => { if (!keep[k] && gone[k]) keep[k] = gone[k]; });
+    if (gone.buy) keep.buy = Object.assign({}, gone.buy, Object.fromEntries(Object.entries(keep.buy || {}).filter((e) => e[1])));
+    CHANNELS.forEach(([ch]) => { const g = consent(gone, ch), k = consent(keep, ch); if (g.s === 'no' || (g.s && !k.s)) { if (k.s !== 'no') { keep.consent = Object.assign({}, keep.consent || {}); keep.consent[ch] = g; } } });
+    if (gone.dncPhones) keep.dncPhones = uniq((keep.dncPhones || []).concat(gone.dncPhones)); if (keep.prospect && !gone.prospect) delete keep.prospect;
     ['lastContacted', 'lastReply'].forEach((k) => { if (gone[k] && (!keep[k] || gone[k] > keep[k])) keep[k] = gone[k]; });
     (gone.plans || []).forEach((ap) => { if (!(keep.plans || []).some((x) => x.planId === ap.planId)) keep.plans = (keep.plans || []).concat([ap]); });
     ['events', 'tasks', 'appts'].forEach((k) => S[k].forEach((x) => { if (x.personId === gone.id) x.personId = keep.id; }));
@@ -1985,6 +1990,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     S.people.forEach((o) => { if (Array.isArray(o.relations)) { o.relations.forEach((r) => { if (r.personId === gone.id) r.personId = keep.id; }); o.relations = o.relations.filter((r, i, a) => r.personId !== o.id && a.findIndex((y) => y.personId === r.personId) === i); } });
     keep.relations = (keep.relations || []).concat(gone.relations || []).filter((r, i, a) => r.personId !== keep.id && r.personId !== gone.id && a.findIndex((y) => y.personId === r.personId) === i);
     S.properties.forEach((x) => { if (Array.isArray(x.people)) { x.people.forEach((l) => { if (l.personId === gone.id) l.personId = keep.id; }); x.people = x.people.filter((l, i, a) => a.findIndex((y) => y.personId === l.personId) === i); } });
+    S.properties.forEach((x) => { if (Array.isArray(x.shown)) { x.shown.forEach((l) => { if (l.personId === gone.id) l.personId = keep.id; }); x.shown = x.shown.filter((l, i, a) => a.findIndex((y) => y.personId === l.personId) === i); } }); S.intake.forEach((i) => { if (i.personId === gone.id) i.personId = keep.id; });
     S.people = S.people.filter((o) => o.id !== gone.id);
     logEvent(keep.id, 'system', `Merged with a duplicate record: ${fullName(gone)}${gone.source ? ' (source ' + gone.source + ')' : ''}`);
   }
@@ -2132,13 +2138,13 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   }
 
   // ---------- permission to contact ----------
-  const CHANNELS = [['email', 'Email'], ['text', 'Text'], ['call', 'Phone calls']];
+  const CHANNELS = [['email', 'Email'], ['text', 'Text'], ['call', 'Phone calls'], ['mail', 'Direct mail'], ['ads', 'Ad audiences']];
   const CONSENT_HOW = ['Website form', 'Said so on a call', 'Text reply', 'Email reply', 'Signed agreement', 'In person', 'Portal lead (Zillow, Realtor.com)', 'Other'];
   const consent = (p, ch) => (p.consent && p.consent[ch]) || { s: '' };
-  const optedOut = (p, ch) => consent(p, ch).s === 'no';
+  const optedOut = (p, ch) => !!p.dnc || consent(p, ch).s === 'no';
   const consentText = (c) => (c.s === 'yes' ? 'Gave permission' : c.s === 'no' ? 'Opted out' : 'Not recorded');
   function consentCard(p) {
-    return `<div class="card"><div class="card-h"><h2>Permission to contact</h2></div>
+    return `<div class="card"><div class="card-h"><h2>Permission to contact</h2><div class="spacer"></div><button class="btn sm ${p.dnc ? '' : 'ghost'}" data-dnc>${p.dnc ? 'Remove do not contact' : 'Do not contact'}</button></div>
       ${p.consentFlag ? `<div class="row warn-row"><div class="grow"><div class="t reg">Their recent ${esc(p.consentFlag)} may be asking you to stop. Read it, then record their choice.</div></div><button class="btn sm" data-consentclear>Dismiss</button></div>` : ''}
       ${CHANNELS.map(([ch, label]) => { const c = consent(p, ch); return `<div class="row" data-consent="${ch}"><div class="grow"><div class="t reg">${label} <span class="badge ${c.s === 'yes' ? 'green' : c.s === 'no' ? 'red' : ''}">${consentText(c)}</span></div>${c.s ? `<div class="m">${esc([c.at ? fmtDate(c.at) : '', c.how, c.note].filter(Boolean).join(' · '))}</div>` : ''}</div><button class="btn sm" data-consent="${ch}">Record</button></div>`; }).join('')}</div>`;
   }
@@ -2153,7 +2159,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
         if (f.s && !f.how) { toast('Choose how you know'); return false; }
         const was = consentText(c); p.consent = Object.assign({}, p.consent || {}); p.consent[ch] = f.s ? { s: f.s, at: f.at || todayStr(), how: f.how, note: f.note.trim() } : { s: '' };
         logEvent(p.id, 'system', `${label} permission: ${was} → ${consentText(p.consent[ch])}${f.s ? ` (${f.how}, ${fmtDate(f.at || todayStr())}${f.note.trim() ? ': ' + f.note.trim() : ''})` : ''}`);
-        let dropped = 0; if (f.s === 'no' && ch !== 'call') { const type = ch === 'text' ? 'Text' : 'Email'; const n0 = S.tasks.length; S.tasks = S.tasks.filter((x) => !(x.personId === p.id && !x.done && x.planId && x.type === type)); dropped = n0 - S.tasks.length; if (dropped) logEvent(p.id, 'system', `Removed ${dropped} planned ${type.toLowerCase()} step${dropped === 1 ? '' : 's'} because they opted out`); }
+        let dropped = 0; if (f.s === 'no' && (ch === 'text' || ch === 'email')) { const type = ch === 'text' ? 'Text' : 'Email'; const n0 = S.tasks.length; S.tasks = S.tasks.filter((x) => !(x.personId === p.id && !x.done && x.planId && x.type === type)); dropped = n0 - S.tasks.length; if (dropped) logEvent(p.id, 'system', `Removed ${dropped} planned ${type.toLowerCase()} step${dropped === 1 ? '' : 's'} because they opted out`); }
         if (p.consentFlag) delete p.consentFlag;
         save(); render(); toast(dropped ? `Saved. ${dropped} planned step${dropped === 1 ? '' : 's'} removed` : 'Permission recorded');
       } });
@@ -2191,7 +2197,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const reached = (d, idx, re) => (d.stageHist || []).some((h) => re.test(h.stage)) || s.dealStages.indexOf(d.stage) >= (idx < 0 ? 99 : idx);
     const firstTouch = {}; S.events.forEach((e) => { if (['call', 'text', 'email'].includes(e.type) && e.dir !== 'in' && (!firstTouch[e.personId] || e.date < firstTouch[e.personId])) firstTouch[e.personId] = e.date; });
     const fmtH = (h) => (h == null ? '—' : h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? Math.round(h) + ' hr' : Math.round(h / 24) + ' days');
-    const cohort = S.people.filter((p) => localDay(p.created) > from && p.stage !== 'Trash' && !(p.tags || []).includes('Deal contact'));
+    const cohort = S.people.filter((p) => localDay(p.created) > from && p.stage !== 'Trash' && !isProspect(p) && !(p.tags || []).includes('Deal contact'));
     const names = [...new Set(cohort.map((p) => p.source || 'No source'))];
     const rows = names.map((name) => {
       const ppl = cohort.filter((p) => (p.source || 'No source') === name); const ids = new Set(ppl.map((p) => p.id));
@@ -2220,11 +2226,13 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   const addrKey = (a) => String(a || '').toLowerCase().split(',')[0].replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean).map((w) => ABBR[w] || w).join(' ');
   const parcelKey = (a) => String(a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const prop = (id) => S.properties.find((x) => x.id === id);
+  // Unnumbered lots are often listed as "0 Some Rd", and different parcels can share a road, so the parcel number decides when both have one.
+  const sameAddr = (x, ak, pk) => { const xp = parcelKey(x.parcel); return !!ak && /\d/.test(ak) && addrKey(x.address) === ak && !(xp && pk && xp !== pk) && !(/^0+ /.test(ak) && (xp || pk) && xp !== pk); };
   function findProperty(address, parcel, notId) {
     const ak = addrKey(address); const pk = parcelKey(parcel);
-    return S.properties.find((x) => x.id !== notId && ((pk && parcelKey(x.parcel) === pk) || (ak && /\d/.test(ak) && addrKey(x.address) === ak))) || null;
+    return S.properties.find((x) => x.id !== notId && ((pk && parcelKey(x.parcel) === pk) || sameAddr(x, ak, pk))) || null;
   }
-  const propLabel = (x) => x.address || (x.parcel ? 'Parcel ' + x.parcel : 'Property');
+  const propLabel = (x) => (/^0+ /.test(x.address || '') && x.parcel ? `${x.address} (parcel ${x.parcel})` : x.address) || (x.parcel ? 'Parcel ' + x.parcel : 'Property');
   const propDeals = (x) => S.deals.filter((d) => d.propertyId === x.id);
   function propPeople(x) {
     const out = []; const seen = new Set();
@@ -2243,15 +2251,17 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
         ${f('parcel', 'Parcel or map number', '')}${f('mls', 'MLS number', '')}
         <div class="f"><label>Type</label><select name="kind">${opts(PROP_KINDS, x.kind)}</select></div>${f('status', 'Status', 'For example: owner may sell, listed, sold 2024')}
         ${f('beds', 'Bedrooms', '', false, 'inputmode="numeric"')}${f('baths', 'Bathrooms', '', false, 'inputmode="decimal"')}${f('acres', 'Acres', '', false, 'inputmode="decimal"')}${f('link', 'Link (listing, Dotloop or county record)', 'https://', false, 'inputmode="url"')}
+        <div class="f"><label>Availability</label><select name="market">${opts(MARKET, x.market || '', 'Not set')}</select></div><div class="f"><label>Asking price</label><input name="price" type="number" inputmode="numeric" value="${esc(x.price)}"></div>
         <div class="f full"><label>Septic and well</label><textarea name="septic" class="short" placeholder="Permit number, bedrooms permitted, soil test, pump date">${esc(x.septic)}</textarea></div>
         <div class="f full"><label>Permits and short-term rental</label><textarea name="permits" class="short" placeholder="STR permit, zoning, HOA rules, building permits">${esc(x.permits)}</textarea></div>
         <div class="f"><label>Utilities</label><textarea name="utilities" class="short" placeholder="Power, water, internet">${esc(x.utilities)}</textarea></div>
-        <div class="f"><label>Access and survey</label><textarea name="access" class="short" placeholder="Road, easements, survey on file">${esc(x.access)}</textarea></div></div>`,
+        <div class="f"><label>Access and survey</label><textarea name="access" class="short" placeholder="Road, easements, survey on file">${esc(x.access)}</textarea></div></div>${propFieldsHtml(x)}`,
+      onOpen(form) { form.elements.kind.onchange = () => { const g = specFor(form.elements.kind.value); $$('[data-spec]', form).forEach((d) => { if (d.dataset.spec === g) d.open = true; else if (d.dataset.spec !== 'build') d.open = false; }); }; },
       danger: isNew ? null : { label: 'Delete', onClick: () => { ask(`Delete the record for ${propLabel(x)}? Deals and people stay; only this property record and its notes are removed.`, { ok: 'Delete', danger: true }).then((ok) => { if (!ok) return; S.properties = S.properties.filter((y) => y.id !== x.id); S.deals.forEach((d) => { if (d.propertyId === x.id) delete d.propertyId; }); save(); go('properties'); toast('Property deleted'); }); } },
       onSubmit(d) {
         if (!d.address.trim() && !d.parcel.trim()) { toast('Enter an address or a parcel number'); return false; }
         const dup = findProperty(d.address, d.parcel, x.id);
-        const apply = () => { ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access'].forEach((k) => { x[k] = String(d[k] || '').trim(); }); x.link = /^https:\/\//i.test(d.link.trim()) ? d.link.trim() : ''; if (isNew) S.properties.push(x); save(); if (after) after(x); else go('property-' + x.id); toast(isNew ? 'Property added' : 'Property saved'); };
+        const apply = () => { ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access'].forEach((k) => { x[k] = String(d[k] || '').trim(); }); const badLink = readPropFields(x, d) + (d.link.trim() && !/^https:\/\//i.test(d.link.trim()) ? 1 : 0); x.link = /^https:\/\//i.test(d.link.trim()) ? d.link.trim() : ''; if (isNew) S.properties.push(x); save(); if (after) after(x); else go('property-' + x.id); toast((isNew ? 'Property added' : 'Property saved') + (badLink ? '. A link was left out: links must start with https://' : '')); };
         if (dup) { setTimeout(() => ask(`You already have a record for ${propLabel(dup)}${owners(dup).length ? ` (owner: ${owners(dup).map(fullName).join(', ')})` : ''}.`, { choices: [{ label: 'Open the existing record', value: 'open' }, { label: isNew ? 'Add a second record anyway' : 'Save anyway', value: 'add' }] }).then((c) => { if (c === 'open') { if (after) after(dup); else go('property-' + dup.id); } else if (c === 'add') apply(); }), 0); return; }
         apply();
       } });
@@ -2266,7 +2276,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
   let propQ = '';
   function renderProperties() {
     const ql = propQ.trim().toLowerCase();
-    const list = S.properties.filter((x) => !ql || [x.address, x.city, x.county, x.parcel, x.mls, x.kind, x.status].concat(propPeople(x).map((l) => fullName(l.p))).join(' ').toLowerCase().includes(ql)).sort((a, b) => propLabel(a).localeCompare(propLabel(b)));
+    const list = S.properties.filter((x) => !ql || [x.address, x.city, x.county, x.parcel, x.mls, x.kind, x.status, x.market].concat(Object.values(x.f || {}), (x.own || {}).lists || [], propPeople(x).map((l) => fullName(l.p))).join(' ').toLowerCase().includes(ql)).sort((a, b) => propLabel(a).localeCompare(propLabel(b)));
     view().innerHTML = `<div class="view-head"><div><h1>Properties</h1><div class="sub">Cabins, land, homes and listings, with their owners, deals and history</div></div><div class="spacer"></div><button class="btn primary" id="addProp">${ic('plus')} Property</button></div>
       <div class="card"><div class="card-b tight"><input type="search" id="propQ" value="${esc(propQ)}" placeholder="Search address, parcel, owner or MLS number" aria-label="Search properties" autocomplete="off"></div>
       ${list.length ? list.map((x) => { const ow = owners(x); const dn = propDeals(x).length; return `<div class="row" data-prop="${esc(x.id)}"><span class="ev-ico note">${ic('pin')}</span><div class="grow"><div class="t">${esc(propLabel(x))}${x.city ? `<span class="sub">, ${esc(x.city)}</span>` : ''}</div><div class="m">${esc([x.kind, x.status, ow.length ? 'Owner: ' + ow.map(fullName).join(', ') : '', dn ? `${dn} deal${dn === 1 ? '' : 's'}` : '', x.parcel ? 'Parcel ' + x.parcel : ''].filter(Boolean).join(' · '))}</div></div></div>`; }).join('')
@@ -2281,10 +2291,11 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const notes = (x.notes || []).slice().sort((a, b) => b.date.localeCompare(a.date));
     const fact = (label, val) => (val ? `<div class="fact"><div class="k">${label}</div><div class="v">${esc(val)}</div></div>` : '');
     const block = (label, val) => (val ? `<div class="fact full"><div class="k">${label}</div><div class="v pre">${esc(val)}</div></div>` : '');
-    const facts = fact('Parcel', x.parcel) + fact('County', x.county) + fact('MLS number', x.mls) + fact('Bedrooms', x.beds) + fact('Bathrooms', x.baths) + fact('Acres', x.acres) + block('Septic and well', x.septic) + block('Permits and short-term rental', x.permits) + block('Utilities', x.utilities) + block('Access and survey', x.access);
+    const facts = fact('Parcel', x.parcel) + fact('County', x.county) + fact('MLS number', x.mls) + fact('Bedrooms', x.beds) + fact('Bathrooms', x.baths) + fact('Acres', x.acres) + block('Septic and well', x.septic) + block('Permits and short-term rental', x.permits) + block('Utilities', x.utilities) + block('Access and survey', x.access) + propFacts(x, fact, block);
     view().innerHTML = `<div class="crumbs"><a href="#properties">${ic('left')} Properties</a></div>
       <div class="card deal-head"><div class="grow"><h1>${esc(propLabel(x))}</h1><div class="sub"><span class="badge">${esc(x.kind || 'Property')}</span> ${esc([x.city, x.status].filter(Boolean).join(' · '))}${x.link ? ` · <a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Open link</a>` : ''}</div></div><button class="btn" id="editProp">${ic('edit')} Edit</button></div>
       <div class="grid g-2">
+        ${propExtraCards(x)}
         <div class="card"><div class="card-h"><h2>Details</h2></div>${facts ? `<div class="card-b facts">${facts}</div>` : '<div class="empty">No details yet. Use Edit to add the parcel, septic, permits, utilities and access.</div>'}</div>
         <div class="card"><div class="card-h"><h2>People</h2><div class="spacer"></div><button class="btn sm" id="addPP">${ic('plus')} Link person</button></div>
           ${ppl.length ? ppl.map(({ p, role, direct }) => `<div class="row" data-open="${p.id}"><div class="avatar">${esc(initials(p))}</div><div class="grow"><div class="t">${esc(fullName(p))}</div><div class="m">${esc(role)}</div></div>${contactBtns(p)}${direct ? `<button class="icon-btn" data-rmpp="${esc(p.id)}" aria-label="Unlink" title="Unlink">${ic('x')}</button>` : ''}</div>`).join('') : '<div class="empty">No one linked. Link the owner, a buyer, or anyone who asked about it.</div>'}</div>
@@ -2560,7 +2571,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     on('[data-newclt]', () => editChecklistTemplate(''));
     on('[data-clt]', (el) => editChecklistTemplate(el.dataset.clt));
     on('[data-synccheck]', (el) => syncCheck(el));
-    on('[data-exportprops]', () => { const cols = ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access', 'link']; saveFile(`mendoza-crm-properties-${todayStr()}.csv`, [cols.concat(['owners', 'people', 'deals']).join(',')].concat(S.properties.map((x) => cols.map((k) => csvCell(x[k])).concat([csvCell(owners(x).map(fullName).join('; ')), csvCell(propPeople(x).map((l) => `${fullName(l.p)} (${l.role})`).join('; ')), csvCell(propDeals(x).map((d) => d.name).join('; '))]).join(','))).join('\n'), 'text/csv'); });
+    on('[data-exportprops]', () => { const cols = ['address', 'city', 'county', 'parcel', 'mls', 'kind', 'status', 'beds', 'baths', 'acres', 'septic', 'permits', 'utilities', 'access', 'link', 'state', 'zip', 'market', 'price']; const xf = [...new Set([].concat(...S.properties.map((x) => Object.keys(x.f || {}))))], xo = ['type', 'since', 'years', 'absentee', 'value', 'equity', 'equityPct', 'loan', 'salePrice', 'skip', 'lists', 'importedAt'], xl = LINKS.map((l) => l[0]); saveFile(`mendoza-crm-properties-${todayStr()}.csv`, [cols.concat(['owners', 'people', 'deals'], xf, xo.map((k) => 'ownership ' + k), xl.map((k) => 'link ' + k)).join(',')].concat(S.properties.map((x) => cols.map((k) => csvCell(x[k])).concat([csvCell(owners(x).map(fullName).join('; ')), csvCell(propPeople(x).map((l) => `${fullName(l.p)} (${l.role})`).join('; ')), csvCell(propDeals(x).map((d) => d.name).join('; '))], xf.map((k) => csvCell((x.f || {})[k])), xo.map((k) => csvCell([].concat((x.own || {})[k] == null ? '' : x.own[k]).join('; '))), xl.map((k) => csvCell((x.links || {})[k]))).join(','))).join('\n'), 'text/csv'); });
   }
   function homeNotices() {
     const out = []; const real = S.people.filter((p) => !p.sample).length;
@@ -2581,7 +2592,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
       const ql = q.toLowerCase();
       items = S.people.filter((p) => matchesFilter(p, { q })).slice(0, 7).map((p) => ({ html: `<span class="avatar xs">${esc(initials(p))}</span><span class="grow"><b>${esc(fullName(p))}</b> <span class="sub">${esc(p.phones[0] ? fmtPhone(p.phones[0]) : p.emails[0] || '')}</span></span>${stageBadge(p.stage)}`, run: () => go('person-' + p.id) }));
       S.properties.filter((x) => [x.address, x.city, x.parcel, x.mls].join(' ').toLowerCase().includes(ql)).slice(0, 4).forEach((x) => items.push({ html: `${ic('pin')}<span class="grow"><b>${esc(propLabel(x))}</b> <span class="sub">${esc([x.city, owners(x).map(fullName).join(', ')].filter(Boolean).join(' · '))}</span></span><span class="badge">Property</span>`, run: () => go('property-' + x.id) }));
-      PAGES.filter(([id, name]) => name.toLowerCase().includes(ql) && (id !== 'inbox' || has.gmail)).forEach(([id, name, icon]) => items.push({ html: `${ic(icon)}<span class="grow">Go to ${esc(name)}</span>`, run: () => go(id) }));
+      PAGES.filter(([id, name]) => name.toLowerCase().includes(ql)).forEach(([id, name, icon]) => items.push({ html: `${ic(icon)}<span class="grow">Go to ${esc(name)}</span>`, run: () => go(id) }));
       const isPhone = digits(q).length >= 7 && !/[a-z]/i.test(q); const isEmail = /^\S+@\S+\.\S+$/.test(q); const parts = q.split(/\s+/);
       items.push({ html: `${ic('plus')}<span class="grow">Add <b>${esc(q)}</b> as a new person</span>`, run: () => addPerson({ firstName: isPhone || isEmail ? '' : parts[0], lastName: isPhone || isEmail ? '' : parts.slice(1).join(' '), phones: isPhone ? [digits(q)] : [], emails: isEmail ? [q.toLowerCase()] : [], tags: [] }) });
       idx = Math.min(idx, items.length - 1);
@@ -2607,7 +2618,7 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const a = document.activeElement;
     if (dialogOpen() || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) || (a && a.isContentEditable)) return;
     const k = e.key.toLowerCase();
-    if (gPending && Date.now() - gPending < 1500) { gPending = 0; const dest = { h: 'home', p: 'people', t: 'tasks', c: 'calendar', d: 'deals', r: 'reports', s: 'setup', i: has.gmail ? 'inbox' : null }[k]; if (dest) { e.preventDefault(); go(dest); } return; }
+    if (gPending && Date.now() - gPending < 1500) { gPending = 0; const dest = { h: 'home', p: 'people', t: 'tasks', c: 'calendar', d: 'deals', r: 'reports', s: 'setup', i: 'inbox' }[k]; if (dest) { e.preventDefault(); go(dest); } return; }
     if (k === '/') { e.preventDefault(); $('#globalSearch').focus(); }
     else if (k === 'g') gPending = Date.now();
     else if (k === 'n') { e.preventDefault(); addPerson(); }
@@ -2639,6 +2650,10 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const nd = el.closest('[data-newdeal]'); if (nd) { const p = person(nd.dataset.pid); editDeal(null, p ? { personId: p.id, name: fullName(p) + ': ' } : {}); return; }
     const cs = el.closest('button[data-consent]'); if (cs) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) editConsent(p, cs.dataset.consent); return; }
     const cc = el.closest('[data-consentclear]'); if (cc) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) { delete p.consentFlag; save(); render(); } return; }
+    if (el.closest('[data-dnc]')) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) doNotContact(p); return; }
+    if (el.closest('[data-criteria]')) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) editCriteria(p); return; }
+    const wa = el.closest('[data-writeabout]'); if (wa) { writeAbout(...wa.dataset.writeabout.split('|')); return; }
+    const nr = el.closest('[data-noreply]'); if (nr) { const p = person(nr.dataset.noreply); if (p) { p.noReply = p.lastReply; save(); render(); } return; }
     const lp = el.closest('[data-linkprop]'); if (lp) { const p = route.startsWith('person-') ? person(route.slice(7)) : null; if (p) linkPropFlow(p); return; }
     if (el.closest('button, input, select, textarea, label, summary, a')) return;
     const pr = el.closest('[data-prop]'); if (pr) { go('property-' + pr.dataset.prop); return; }
@@ -2649,8 +2664,441 @@ ${hasText ? '\nDOCUMENT TEXT\n' + pages.filter((p) => p.text).map((p) => `\n====
     const op = el.closest('[data-open]'); if (op) go('person-' + op.dataset.open);
   });
 
+  // ========== owner prospects and suppression ==========
+  // An imported owner has not contacted you. They stay out of the new-lead and next-step counts until there is real contact.
+  const isProspect = (p) => !!p.prospect && p.stage === 'Lead';
+  const last10 = (x) => digits(x).slice(-10);
+  const mailLine = (m) => (m && m.street ? [m.street, m.city, [m.state, m.zip].filter(Boolean).join(' ')].filter(Boolean).join(', ') : '');
+  const mailKey = (m) => (m && m.street ? addrKey(m.street) + '|' + String(m.zip || '').slice(0, 5) : '');
+  function parseAddress(s) {
+    const t = String(s || '').replace(/\s+/g, ' ').trim(); const m = t.match(/^(.+?),\s*([A-Za-z .'-]+?),?\s+([A-Za-z]{2})\.?,?\s*(\d{5})(?:-\d{4})?$/);
+    return m ? { street: m[1].trim(), city: m[2].trim(), state: m[3].toUpperCase(), zip: m[4] } : null;
+  }
+  const mailOf = (p) => (p.mail && p.mail.street && p.mail.city && p.mail.zip ? p.mail : parseAddress(mailLine(p.mail)) || parseAddress(p.address));
+  // Returns a function giving the reason a person must be left out of an outreach list, or ''.
+  function suppression(kind) {
+    const chs = kind === 'ads' ? ['ads', 'email', 'text'] : [kind];
+    const phones = new Set(), emails = new Set(), mails = new Set();
+    S.people.forEach((o) => { if (!chs.some((c) => optedOut(o, c))) return; o.phones.forEach((x) => phones.add(last10(x))); o.emails.forEach((e) => emails.add(normEmail(e))); [o.mail, parseAddress(o.address)].forEach((m) => { if (m && m.street) mails.add(mailKey(m)); }); });
+    return (p) => {
+      if (p.stage === 'Trash') return 'in Trash';
+      if (p.dnc) return 'marked do not contact';
+      if (chs.some((c) => optedOut(p, c))) return 'opted out';
+      if (kind === 'mail') { const m = mailOf(p); if (!m) return 'no complete mailing address'; return mails.has(mailKey(m)) ? 'same address as someone who opted out' : ''; }
+      if (p.phones.some((x) => phones.has(last10(x))) || p.emails.some((e) => emails.has(normEmail(e)))) return 'shares contact details with someone who opted out';
+      if (kind === 'ads' && !p.phones.length && !p.emails.length) return 'no phone or email';
+      if (kind === 'call' && !p.phones.length) return 'no phone number';
+      return '';
+    };
+  }
+  function sortOut(ids, kind) {
+    const why = suppression(kind); const keep = [], out = {};
+    ids.map(person).filter(Boolean).forEach((p) => { const r = why(p); if (r) out[r] = (out[r] || 0) + 1; else keep.push(p); });
+    return { keep, out, lines: Object.entries(out).map(([r, n]) => `• ${n} left out: ${r}`) };
+  }
+  function exportMail(ids) {
+    const r = sortOut(ids, 'mail'); const seen = new Set(); const rows = []; let same = 0;
+    r.keep.forEach((p) => { const m = mailOf(p); const k = mailKey(m); if (seen.has(k)) { same++; return; } seen.add(k); rows.push([p, m]); });
+    if (same) r.lines.push(`• ${same} left out: another person at the same address is already on the list`);
+    if (!rows.length) { notice(`No one on this list can be mailed.\n\n${r.lines.join('\n')}`); return; }
+    ask(`${rows.length} ${rows.length === 1 ? 'address' : 'addresses'} in this mailing list, one per household.${r.lines.length ? '\n\n' + r.lines.join('\n') : ''}\n\nThis only makes the file. Nothing is mailed.`, { ok: 'Save the file' }).then((ok) => { if (!ok) return;
+      const head = ['First Name', 'Last Name', 'Full Name', 'Mailing Street', 'Mailing City', 'Mailing State', 'Mailing Zip', 'Property Address', 'Property City', 'Parcel', 'Tags', 'Do Not Email', 'Do Not Text', 'Do Not Call'];
+      saveFile(`mailing-list-${todayStr()}.csv`, [head.join(',')].concat(rows.map(([p, m]) => { const x = propsOf(p.id)[0] || {}; return [p.firstName, p.lastName, fullName(p), m.street, m.city, m.state, m.zip, x.address || '', x.city || '', x.parcel || '', p.tags.join('; '), optedOut(p, 'email') ? 'Yes' : '', optedOut(p, 'text') ? 'Yes' : '', optedOut(p, 'call') ? 'Yes' : ''].map(csvCell).join(','); })).join('\n'), 'text/csv'); });
+  }
+  function exportAds(ids) {
+    const r = sortOut(ids, 'ads'); if (!r.keep.length) { notice(`No one on this list can be used.\n\n${r.lines.join('\n')}`); return; }
+    ask(`${r.keep.length} ${r.keep.length === 1 ? 'person' : 'people'} in this ad audience file, laid out for a Meta custom audience.${r.lines.length ? '\n\n' + r.lines.join('\n') : ''}\n\nThis only makes the file. You upload it, and Meta requires that you have the right to use these contacts for ads.`, { ok: 'Save the file' }).then((ok) => { if (!ok) return;
+      saveFile(`ad-audience-${todayStr()}.csv`, ['email,phone,fn,ln,ct,st,zip,country'].concat(r.keep.map((p) => { const m = mailOf(p) || {}; return [p.emails[0] || '', p.phones[0] ? '1' + last10(p.phones[0]) : '', p.firstName, p.lastName, m.city || '', m.state || '', m.zip || '', 'US'].map(csvCell).join(','); })).join('\n'), 'text/csv'); });
+  }
+  function startCalls(ids) {
+    const r = sortOut(ids, 'call'); if (!r.keep.length) { notice(`No one on this list can be called.\n\n${r.lines.join('\n')}`); return; }
+    LS.order = r.keep.map((p) => p.id); LS.label = 'Call list'; tab = 'call'; go('person-' + LS.order[0]);
+    toast(`Call list: ${r.keep.length} ${r.keep.length === 1 ? 'person' : 'people'}${r.lines.length ? `, ${ids.length - r.keep.length} left out` : ''}. Use Next to move through it`);
+  }
+  function doNotContact(p) {
+    if (p.dnc) { ask(`Remove the do-not-contact mark from ${fullName(p)}?`, { ok: 'Remove it' }).then((ok) => { if (!ok) return; delete p.dnc; logEvent(p.id, 'system', 'Do-not-contact mark removed'); save(); render(); }); return; }
+    ask(`Mark ${fullName(p)} as do not contact?\n\nThis covers calls, texts, email, mail and ad audiences, and stops their action plans.`, { input: true, optional: true, placeholder: 'Reason, for example: asked me to stop', ok: 'Mark do not contact' }).then((why) => { if (why === false || why === null || why === undefined) return;
+      (p.plans || []).slice().forEach((ap) => stopPlan(p.id, ap.planId, 'they are marked do not contact'));
+      p.dnc = { at: todayStr(), why: typeof why === 'string' ? why.trim() : '' }; delete p.consentFlag; logEvent(p.id, 'system', `Marked do not contact${p.dnc.why ? ': ' + p.dnc.why : ''}`); save(); render(); });
+  }
+
+  // ========== spreadsheet import (people, owners and properties) ==========
+  const IMPORT_MAX = 1000;
+  const TARGETS = (() => {
+    const g = [['', [['', 'Do not import']]],
+      ['Person', [['name', 'Full name'], ['first', 'First name'], ['last', 'Last name'], ['phone', 'Phone'], ['email', 'Email'], ['stage', 'Stage'], ['source', 'Source'], ['tags', 'Tags'], ['address', 'Address'], ['timeframe', 'Timeframe'], ['notes', 'Background notes'], ['priceMin', 'Price min'], ['priceMax', 'Price max'], ['ptype', 'Property type wanted'], ['areas', 'Areas wanted'], ['lang', 'Language']]],
+      ['Mailing address', [['mail.full', 'Whole mailing address'], ['mail.street', 'Mailing street'], ['mail.unit', 'Mailing unit'], ['mail.city', 'Mailing city'], ['mail.state', 'Mailing state'], ['mail.zip', 'Mailing ZIP']]],
+      ['Permission', [['perm.email', 'Email permission'], ['perm.text', 'Text permission'], ['perm.call', 'Call permission'], ['perm.mail', 'Mail permission'], ['perm.ads', 'Ad permission'], ['dnc', 'Do not contact']]],
+      ['Property', [['p.full', 'Whole property address'], ['p.address', 'Property street'], ['p.city', 'Property city'], ['p.state', 'Property state'], ['p.zip', 'Property ZIP'], ['p.county', 'County'], ['p.parcel', 'Parcel number'], ['p.kind', 'Property type'], ['p.mls', 'MLS number'], ['p.beds', 'Bedrooms'], ['p.baths', 'Bathrooms'], ['p.acres', 'Acres'], ['f.sqft', 'Square feet'], ['f.year', 'Year built'], ['f.subdivision', 'Subdivision'], ['f.lot', 'Lot'], ['f.zoning', 'Zoning'], ['f.flood', 'Flood zone'], ['l.dealmachine', 'DealMachine link']]],
+      ['Ownership', [['own1.name', 'Owner 1 name'], ['own1.first', 'Owner 1 first name'], ['own1.last', 'Owner 1 last name'], ['own2.name', 'Owner 2 name'], ['own2.first', 'Owner 2 first name'], ['own2.last', 'Owner 2 last name'], ['o.type', 'Owner type'], ['o.absentee', 'Absentee owner'], ['o.occupied', 'Owner occupied'], ['o.since', 'Last sale date'], ['o.years', 'Years owned'], ['o.value', 'Estimated value'], ['o.equity', 'Estimated equity'], ['o.equityPct', 'Equity percent'], ['o.loan', 'Loan balance'], ['o.salePrice', 'Last sale price']]]];
+    for (let i = 1; i <= 5; i++) g.push([`Contact ${i}`, [[`c${i}.name`, `Contact ${i} name`], [`c${i}.first`, `Contact ${i} first name`], [`c${i}.last`, `Contact ${i} last name`], [`c${i}.phone`, `Contact ${i} phone`], [`c${i}.email`, `Contact ${i} email`], [`c${i}.dnc`, `Contact ${i} phone is do-not-call`]]]);
+    return g;
+  })();
+  function guessTarget(header) {
+    const h = String(header || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/([a-z])(\d)/g, '$1 $2').trim();
+    const sub = (x) => (/dnc|do not call/.test(x) ? 'dnc' : /type|carrier|usage|status|flag|score|relation|gender|age\b|date|deliver|valid/.test(x) ? '' : /phone|mobile|cell|landline|wireless/.test(x) ? 'phone' : /e ?mail/.test(x) ? 'email' : /first|given/.test(x) ? 'first' : /last|surname/.test(x) ? 'last' : /name/.test(x) ? 'name' : '');
+    let m;
+    if ((m = h.match(/^(?:contact|person|prospect|likely owner) (\d) (.+)$/))) { const s = Number(m[1]) <= 5 ? sub(m[2]) : ''; return s ? `c${m[1]}.${s}` : ''; }
+    if ((m = h.match(/^(email|text|call|phone calls?|direct mail|mail|ads?(?: audiences?)?) permission$/))) return 'perm.' + (/^mail|direct/.test(m[1]) ? 'mail' : /call/.test(m[1]) ? 'call' : /^ad/.test(m[1]) ? 'ads' : m[1]);
+    if (/^do not contact$/.test(h)) return 'dnc'; if (/^do not (mail)$|^has do not mail$/.test(h)) return 'perm.mail!';
+    if (/(mailing|owner).*(address|street|city|state|zip|postal)/.test(h) && !/property/.test(h)) return /city/.test(h) ? 'mail.city' : /state/.test(h) ? 'mail.state' : /zip|postal/.test(h) ? 'mail.zip' : /(line|street|address) 2|unit/.test(h) ? 'mail.unit' : /(line|street|address) 1|street/.test(h) ? 'mail.street' : /full/.test(h) ? 'mail.full' : 'mail.full';
+    if ((m = h.match(/^owner (?:(1|2) )?(.*name)$/))) { const s = sub(m[2]); return s && s !== 'dnc' ? `own${m[1] || 1}.${s}` : ''; }
+    if ((m = h.match(/^owner (1|2)$|^owner$|^owners?$/))) return `own${m[1] || 1}.name`;
+    const EX = { 'full name': 'name', name: 'name', 'person full name': 'name', 'person given name': 'first', 'person surname': 'last', 'first name': 'first', firstname: 'first', first: 'first', 'last name': 'last', lastname: 'last', last: 'last', stage: 'stage', source: 'source', 'lead source': 'source', tags: 'tags', tag: 'tags', address: 'address', timeframe: 'timeframe', background: 'notes', notes: 'notes', note: 'notes', 'property notes': 'notes', 'price min': 'priceMin', 'price max': 'priceMax', 'property type wanted': 'ptype', areas: 'areas', language: 'lang',
+      'dealmachine url': 'l.dealmachine', 'deal machine url': 'l.dealmachine', county: 'p.county', 'property county': 'p.county', 'county name': 'p.county', 'subdivision name': 'f.subdivision', subdivision: 'f.subdivision', 'lot number': 'f.lot', zoning: 'f.zoning', 'flood zone': 'f.flood', 'year built': 'f.year', 'mls number': 'p.mls', 'num bedrooms': 'p.beds', bedrooms: 'p.beds', beds: 'p.beds', 'total bedrooms': 'p.beds', 'num bathrooms': 'p.baths', bathrooms: 'p.baths', baths: 'p.baths', 'total baths': 'p.baths', 'lot size acres': 'p.acres', 'lot acreage': 'p.acres', acreage: 'p.acres', acres: 'p.acres', 'living area sqft': 'f.sqft', 'building square feet': 'f.sqft', sqft: 'f.sqft', 'square feet': 'f.sqft',
+      'ownership entity type': 'o.type', 'owner type': 'o.type', 'has absentee owners': 'o.absentee', 'absentee owner': 'o.absentee', absentee: 'o.absentee', 'is owner occupied': 'o.occupied', 'owner occupied': 'o.occupied', 'last sale date': 'o.since', 'sale date': 'o.since', 'years owned': 'o.years', 'ownership length': 'o.years', 'length of ownership': 'o.years', 'estimated value': 'o.value', 'equity amount': 'o.equity', 'estimated equity amount': 'o.equity', 'estimated equity': 'o.equity', 'equity percent': 'o.equityPct', 'estimated equity percentage': 'o.equityPct', 'total loan balance': 'o.loan', 'total estimated loan balance': 'o.loan', 'last sale price': 'o.salePrice', 'sale price': 'o.salePrice', 'property type': 'p.kind', 'property address': 'p.full', 'property address full': 'p.full', 'property city': 'p.city', 'property state': 'p.state', 'property zip': 'p.zip' }; const exact = Object.prototype.hasOwnProperty.call(EX, h) ? EX[h] : '';
+    if (exact) return exact;
+    if (/\bparcel\b|\bapn\b/.test(h)) return 'p.parcel';
+    if (/^(property|situs|site)( address)? (line 1|street|address 1|street 1|address line 1)$/.test(h)) return 'p.address';
+    if ((m = h.match(/^(property|situs|site) address (city|state|zip|zipcode|zip code|county|full)$/))) return 'p.' + (/zip/.test(m[2]) ? 'zip' : m[2]);
+    const s = sub(h.replace(/ ?\d+$/, '')); if (s === 'dnc') return 'c1.dnc'; if ((s === 'phone' || s === 'email') && h.split(' ').length <= 4) return s;
+    return '';
+  }
+  const yes = (v) => /^(y|yes|true|t|1|x|dnc|do not call|on dnc.*)$/i.test(String(v).trim());
+  const permOf = (v) => (/opted out|unsub|^no\b|^n$|^false$|^0$|do not/i.test(v) ? 'no' : /gave|opted in|^y(es)?\b|^true$|^1$/i.test(v) ? 'yes' : '');
+  const num = (v) => { const n = parseFloat(String(v).replace(/[$,%\s]/g, '')); return isNaN(n) ? '' : n; };
+  const isoDay = (v) => { const t = String(v).trim(); let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return `${m[1]}-${pad(m[2])}-${pad(m[3])}`; m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); return m ? `${m[3]}-${pad(m[1])}-${pad(m[2])}` : ''; };
+  const nice = (s) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t && t === t.toUpperCase() && /[A-Z]{2}/.test(t) ? t.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase()).replace(/\b(Llc|Lp|Llp|Tn|Ne|Nw|Se|Sw|Ii|Iii|Iv)\b/g, (c) => c.toUpperCase()) : t; };
+  const ENTITY = /\b(llc|l\.l\.c|inc|corp|trust|company|co|lp|llp|ltd|properties|holdings|estate|church|bank|partners|partnership)\b/i;
+  const kindOf = (v) => (/land|lot|vacant|acreage/i.test(v) ? 'Land / lot' : /cabin|str\b|short/i.test(v) ? 'Cabin / STR' : /condo|town/i.test(v) ? 'Condo' : /multi|duplex|triplex|apart/i.test(v) ? 'Multi-family' : /commerc|retail|office|industrial/i.test(v) ? 'Commercial' : /single|resid|sfr|house|home/i.test(v) ? 'Single family' : v ? 'Other' : '');
+  const blankPerson = (o) => Object.assign({ id: uid(), firstName: '', lastName: '', phones: [], emails: [], stage: 'Lead', source: '', tags: [], address: '', timeframe: 'Unknown', background: '', plans: [], created: new Date().toISOString(), lastContacted: null, priceMin: '', priceMax: '', propertyType: '', areas: '', birthday: '', closeAnniversary: '' }, o);
+  const blankProp = (o) => Object.assign({ id: uid(), address: '', city: '', county: '', parcel: '', kind: 'Other', status: '', mls: '', beds: '', baths: '', acres: '', septic: '', permits: '', utilities: '', access: '', link: '', people: [], notes: [], created: new Date().toISOString() }, o);
+  const personName = (n) => { const t = nice(n); if (ENTITY.test(t)) return { firstName: '', lastName: t }; const parts = t.split(' ').filter(Boolean); return { firstName: parts.shift() || '', lastName: parts.join(' ') }; };
+  const nk = (p) => [p.firstName, p.lastName].filter(Boolean).join(' ').toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
+  const sameName = (a, b) => { if (!nk(a) || !nk(b) || nk(a) === nk(b)) return true; const la = (a.lastName || '').toLowerCase().split(' ').pop(), lb = (b.lastName || '').toLowerCase().split(' ').pop(); return !!la && la === lb && (a.firstName || '')[0] && (b.firstName || '')[0] && a.firstName[0].toLowerCase() === b.firstName[0].toLowerCase(); };
+
+  // Works out every change on copies. Nothing in the CRM changes until commitImport runs.
+  function planImport(rows, map, o) {
+    const P = new Map(), X = new Map(), newP = new Set(), newX = new Set(), notes = []; const hitP = new Set(), hitX = new Set(); let skipped = 0;
+    const byPhone = new Map(), byEmail = new Map(), byName = new Map(), byParcel = new Map(), byAddr = new Map(); const add = (m, k, v) => { if (!k) return; const a = m.get(k); if (!a) m.set(k, [v]); else if (!a.includes(v)) a.push(v); };
+    const all = new Map(S.people.map((p) => [p.id, p])); const allX = new Map(S.properties.map((x) => [x.id, x]));
+    const idxP = (p) => { p.phones.forEach((x) => { if (last10(x).length === 10) add(byPhone, last10(x), p.id); }); p.emails.forEach((e) => add(byEmail, normEmail(e), p.id)); add(byName, nk(p), p.id); };
+    const idxX = (x) => { add(byParcel, parcelKey(x.parcel), x.id); const k = addrKey(x.address); if (/\d/.test(k)) add(byAddr, k, x.id); };
+    S.people.forEach(idxP); S.properties.forEach(idxX);
+    const readP = (id) => P.get(id) || all.get(id); const readX = (id) => X.get(id) || allX.get(id);
+    const editP = (id) => { if (!P.has(id)) P.set(id, JSON.parse(JSON.stringify(all.get(id)))); return P.get(id); };
+    const editX = (id) => { if (!X.has(id)) X.set(id, JSON.parse(JSON.stringify(allX.get(id)))); return X.get(id); };
+    const isProp = map.some((t) => /^(p|own\d|o|f)\./.test(t || '') );
+    const tag = (o.list || '').trim();
+    const note = (n, t) => { if (notes.length < 200) notes.push(`Row ${n}: ${t}`); };
+    rows.forEach((r, ri) => {
+      const n = ri + 2; const v = {}; const cs = {}; let lastPhone = {}; const perms = {}; let dnc = false;
+      const C = (k) => (cs[k] = cs[k] || { name: '', first: '', last: '', phones: [], emails: [], dnc: [] });
+      map.forEach((t, i) => {
+        if (!t) return; const raw = String(r[i] == null ? '' : r[i]).trim().replace(/^'(?=[=+\-@])/, ''); if (!raw) return;
+        const m = t.match(/^(c\d|own\d)\.(.+)$/); const plain = ['name', 'first', 'last', 'phone', 'email'].includes(t);
+        if (m || plain) { const c = C(m ? m[1] : 'main'); const f = m ? m[2] : t;
+          if (f === 'phone') raw.split(/[;,/|]/).map(digits).filter((x) => x.length >= 7).forEach((x) => { const y = x.length === 11 && x[0] === '1' ? x.slice(1) : x; if (!c.phones.includes(y)) c.phones.push(y); lastPhone[m ? m[1] : 'main'] = y; });
+          else if (f === 'email') raw.split(/[;,\s]+/).map((e) => e.toLowerCase()).filter((e) => /@.+\./.test(e)).forEach((e) => { if (!c.emails.includes(e)) c.emails.push(e); });
+          else if (f === 'dnc') { const ph = lastPhone[m[1]] || lastPhone.main; const cc = cs[m[1]] && lastPhone[m[1]] ? cs[m[1]] : cs.main; if (yes(raw) && ph && cc) cc.dnc.push(ph); }
+          else c[f] = raw; return; }
+        if (t.startsWith('perm.')) { if (t.endsWith('!')) { if (yes(raw)) perms[t.slice(5, -1)] = 'no'; } else { const s = permOf(raw); if (s) perms[t.slice(5)] = s; } return; }
+        if (t === 'dnc') { dnc = !/^(no|n|false|0)$/i.test(raw); v.dncWhy = yes(raw) ? '' : raw; return; }
+        if (!v[t]) v[t] = raw;
+      });
+      let mail = null;
+      if (v['mail.street'] || v['mail.full']) { const whole = parseAddress(v['mail.full']); mail = v['mail.street'] ? { street: nice([v['mail.street'], v['mail.unit']].filter(Boolean).join(' ')), city: nice(v['mail.city']), state: (v['mail.state'] || '').toUpperCase(), zip: v['mail.zip'] || '' } : whole ? Object.assign(whole, { street: nice(whole.street), city: nice(whole.city) }) : { street: nice(v['mail.full']), city: nice(v['mail.city']), state: (v['mail.state'] || '').toUpperCase(), zip: v['mail.zip'] || '' }; }
+      // property
+      let x = null, isNewX = false;
+      const full = parseAddress(v['p.full']); const street = nice(v['p.address'] || (full ? full.street : v['p.full'] || '')); const city = nice(v['p.city'] || (full ? full.city : '')); const parcel = v['p.parcel'] || ''; const county = nice(v['p.county']).replace(/ county$/i, '');
+      if (street || parcel) {
+        const differs = (a, b) => a && b && String(a).toLowerCase() !== String(b).toLowerCase();
+        const okP = (byParcel.get(parcelKey(parcel)) || []).map(readX).find((y) => !differs(String(y.county || '').replace(/ county$/i, ''), county));
+        const ak = addrKey(street); const okA = /\d/.test(ak) ? (byAddr.get(ak) || []).map(readX).find((y) => !differs(y.city, city) && sameAddr(y, ak, parcelKey(parcel))) : null;
+        const hit = okP || okA;
+        if (hit) { x = editX(hit.id); if (!newX.has(x.id)) hitX.add(x.id); if (okP && street && x.address && addrKey(x.address) !== ak) note(n, `parcel ${parcel} is ${x.address} in your CRM but ${street} in the file. Yours was kept.`); }
+        else { x = blankProp({ kind: kindOf(v['p.kind'] || '') || 'Other' }); X.set(x.id, x); newX.add(x.id); isNewX = true; }
+        const fill = (k, val) => { if (val !== '' && val != null && !x[k]) x[k] = String(val); };
+        fill('address', street); fill('city', city); fill('state', v['p.state']); fill('zip', v['p.zip']); fill('county', county); fill('parcel', parcel); fill('mls', v['p.mls']); ['beds', 'baths', 'acres'].forEach((k) => fill(k, v['p.' + k]));
+        x.f = x.f || {}; ['sqft', 'year', 'subdivision', 'lot', 'zoning', 'flood'].forEach((k) => { if (v['f.' + k] && !x.f[k]) x.f[k] = nice(v['f.' + k]); });
+        if (/^https:\/\//i.test(v['l.dealmachine'] || '')) { x.links = x.links || {}; if (!x.links.dealmachine) x.links.dealmachine = v['l.dealmachine']; }
+        const own = Object.assign({}, x.own || {}); const set = (k, val) => { if (val !== '' && val != null) own[k] = val; };
+        set('type', nice(v['o.type'])); set('since', isoDay(v['o.since'] || '')); set('years', num(v['o.years'] || '')); if (!v['o.years'] && own.since) own.years = Math.max(0, Math.floor(daysBetween(own.since, todayStr()) / 365.25));
+        set('value', num(v['o.value'] || '')); set('equity', num(v['o.equity'] || '')); set('equityPct', num(v['o.equityPct'] || '')); set('loan', num(v['o.loan'] || '')); set('salePrice', num(v['o.salePrice'] || ''));
+        if (v['o.absentee']) own.absentee = yes(v['o.absentee']) ? 'Yes' : 'No'; else if (v['o.occupied']) own.absentee = yes(v['o.occupied']) ? 'No' : 'Yes'; else if (mail && mail.street && x.address && !own.absentee) own.absentee = addrKey(mail.street) === addrKey(x.address) ? 'No' : 'Yes';
+        if (tag) own.lists = [...new Set((own.lists || []).concat([tag]))]; own.importedAt = todayStr();
+        x.own = own;
+        if (isNewX && o.prospect && !x.market) x.market = 'Owner prospect';
+        idxX(x);
+      }
+      // people on this row
+      const ppl = []; const mk = (c, role) => { const nm = c.first || c.last ? { firstName: nice(c.first), lastName: nice(c.last) } : personName(c.name || ''); return { nm, phones: c.phones.slice(), emails: c.emails.slice(), dnc: c.dnc.slice(), role }; };
+      ['own1', 'own2', 'main', 'c1', 'c2', 'c3', 'c4', 'c5'].forEach((k) => { const c = cs[k]; if (!c) return; const e = mk(c, /^own/.test(k) ? 'Owner' : /^c/.test(k) ? 'Possible contact' : 'Owner'); const into = nk(e.nm) ? ppl.find((q) => sameName(q.nm, e.nm) && nk(q.nm)) : ppl[0];
+        if (into) { e.phones.forEach((y) => { if (!into.phones.includes(y)) into.phones.push(y); }); e.emails.forEach((y) => { if (!into.emails.includes(y)) into.emails.push(y); }); into.dnc = into.dnc.concat(e.dnc); return; }
+        if (nk(e.nm) || e.phones.length || e.emails.length) ppl.push(e); });
+      if (!ppl.length && !x) { skipped++; return; }
+      ppl.forEach((e, ei) => {
+        const near = [...new Set([].concat(...e.phones.map((y) => byPhone.get(last10(y)) || []), ...e.emails.map((y) => byEmail.get(normEmail(y)) || [])))].map(readP).filter(Boolean);
+        let hit = near.find((q) => sameName(q, e.nm));
+        if (!hit && nk(e.nm)) { const nmHits = (byName.get(nk(e.nm)) || []).map(readP); hit = nmHits.find((q) => x && (x.people || []).some((l) => l.personId === q.id)) || nmHits.find((q) => mail && mailKey(mail) && [q.mail, parseAddress(q.address)].some((a) => a && mailKey(a) === mailKey(mail))); }
+        if (!hit && near.length) note(n, `${[e.nm.firstName, e.nm.lastName].join(' ').trim()} shares a phone or email with ${fullName(near[0])}. Added as a separate person.`);
+        let p; const isNew = !hit;
+        if (hit) { p = editP(hit.id); if (!newP.has(p.id)) hitP.add(p.id); }
+        else { p = blankPerson({ source: v.source || (o.prospect ? o.source || 'DealMachine' : ''), stage: S.settings.stages.find((y) => y.toLowerCase() === (v.stage || '').toLowerCase()) || 'Lead' }); if (o.prospect) p.prospect = true; P.set(p.id, p); newP.add(p.id); }
+        if (!p.firstName && !p.lastName) { p.firstName = e.nm.firstName; p.lastName = e.nm.lastName; } if (ENTITY.test(p.lastName) && !p.firstName && !p.ownerType) p.ownerType = 'Company or trust';
+        e.phones.sort((a, b) => e.dnc.includes(a) - e.dnc.includes(b)).forEach((y) => { if (!p.phones.some((z) => last10(z) === last10(y))) p.phones.push(y); }); e.emails.forEach((y) => { if (!p.emails.some((z) => normEmail(z) === normEmail(y))) p.emails.push(y); });
+        if (e.dnc.length) { const bad = new Set((p.dncPhones || []).concat(e.dnc).map(last10)); p.dncPhones = [...bad]; p.phones.sort((a, b) => bad.has(last10(a)) - bad.has(last10(b))); if (p.phones.every((y) => bad.has(last10(y)))) ['call', 'text'].forEach((ch) => { if (!consent(p, ch).s) setPerm(p, ch, 'no', 'Every number is on the do-not-call list in the imported file'); }); }
+        const tags = String(v.tags || '').split(/[;,]/).map((y) => y.trim()).filter(Boolean).concat(tag ? [tag] : []); p.tags = [...new Set(p.tags.concat(tags))];
+        if (ei === 0 || e.role === 'Owner') {
+          if (mail && !(p.mail && p.mail.street)) p.mail = mail;
+          Object.entries(perms).forEach(([ch, s]) => { if (s === 'no' || !consent(p, ch).s) setPerm(p, ch, s, 'From the imported file'); });
+          if (dnc && !p.dnc) p.dnc = { at: todayStr(), why: v.dncWhy || 'Marked in the imported file' };
+        }
+        if (ei === 0) { [['address', 'address'], ['priceMin', 'priceMin'], ['priceMax', 'priceMax'], ['propertyType', 'ptype'], ['areas', 'areas'], ['lang', 'lang']].forEach(([k, t]) => { if (v[t] && !p[k]) p[k] = /price/.test(k) ? num(v[t]) : v[t]; }); if (v.timeframe && (!p.timeframe || p.timeframe === 'Unknown')) p.timeframe = v.timeframe; if (v.notes && !String(p.background || '').includes(v.notes)) p.background = [p.background, v.notes].filter(Boolean).join('\n\n'); }
+        if (tag) p.campaign = p.campaign || tag;
+        if (x) { const l = (x.people || []).find((y) => y.personId === p.id); if (!l) { if (e.role === 'Owner' && isNew && !isNewX && !newX.has(x.id) && (x.people || []).some((y) => y.role === 'Owner' && allX.get(x.id) && (allX.get(x.id).people || []).some((z) => z.personId === y.personId))) note(n, `${propLabel(x)} already has a different owner in your CRM. Both are kept; check which is current.`); x.people = (x.people || []).concat([{ personId: p.id, role: e.role }]); } }
+        idxP(p);
+      });
+      if (x) { const got = ppl.some((e) => e.phones.length || e.emails.length); if (got) { x.own.skip = 'Contact details found'; x.own.enrichedAt = todayStr(); } else if (!x.own.skip) x.own.skip = 'No contact details yet'; }
+    });
+    return { P, X, newP, newX, hitP, hitX, notes, skipped, isProp };
+  }
+  function setPerm(p, ch, s, note) { p.consent = Object.assign({}, p.consent || {}); p.consent[ch] = { s, at: todayStr(), how: 'Other', note }; }
+  function commitImport(r) {
+    const undo = { newP: r.newP, newX: r.newX, P: S.people.filter((p) => r.P.has(p.id)).map((p) => JSON.stringify(p)), X: S.properties.filter((x) => r.X.has(x.id)).map((x) => JSON.stringify(x)) };
+    S.people = S.people.map((p) => r.P.get(p.id) || p).concat([...r.newP].map((id) => r.P.get(id))); S.properties = S.properties.map((x) => r.X.get(x.id) || x).concat([...r.newX].map((id) => r.X.get(id)));
+    if (r.P.size) S.settings.onboarded = true; save();
+    return () => { const p0 = new Map(undo.P.map((j) => { const p = JSON.parse(j); return [p.id, p]; })), x0 = new Map(undo.X.map((j) => { const x = JSON.parse(j); return [x.id, x]; })); S.people = S.people.filter((p) => !undo.newP.has(p.id)).map((p) => p0.get(p.id) || p); S.properties = S.properties.filter((x) => !undo.newX.has(x.id)).map((x) => x0.get(x.id) || x); save(); };
+  }
+  const many = (n, one, more) => `${n} ${n === 1 ? one : more || one + 's'}`;
+  function importCSV() {
+    pickFile('.csv,text/csv', (text) => {
+      const all = parseCSV(text); if (all.length < 2) { notice('No rows found in that file. It needs a header row and at least one person or property.'); return; }
+      const head = all[0].map((h) => h.trim()); const rows = all.slice(1);
+      if (rows.length > IMPORT_MAX) { notice(`This file has ${rows.length} rows. Import up to ${IMPORT_MAX} at a time so each batch can be checked and saved. Split it into smaller files first.`); return; }
+      const map = head.map(guessTarget); const auto = map.some((t) => /^(p|own\d|o)\./.test(t || '') && t !== 'p.kind');
+      if (!auto) map.forEach((t, i) => { if (t === 'p.kind') map[i] = 'ptype'; }); // in a people-only file this column means what they want
+      if (!map.some(Boolean)) toast('Match at least one column to continue');
+      const label = (t) => { for (const [, list] of TARGETS) for (const [v, l] of list) if (v === t) return l; return ''; };
+      const sel = (i) => `<select data-col="${i}" aria-label="Import ${esc(head[i])} as">${TARGETS.map(([g, list]) => { const o = list.map(([v, l]) => `<option value="${v}" ${v === (map[i] || '').replace('!', '') ? 'selected' : ''}>${esc(l)}</option>`).join(''); return g ? `<optgroup label="${esc(g)}">${o}</optgroup>` : o; }).join('')}</select>`;
+      const example = (i) => { const r = rows.find((y) => (y[i] || '').trim()); return r ? r[i].trim().slice(0, 60) : ''; };
+      const order = head.map((_, i) => i).sort((a, b) => !!map[b] - !!map[a] || a - b); let plan0 = null; let undoFn = null;
+      modal({ title: 'Check the import', wide: true, submit: 'Import',
+        body: `<p class="sub lead">${many(rows.length, 'row')} in this file. Check what each column becomes. Nothing is saved until you choose Import.</p>
+          <div class="form-grid"><div class="f"><label>List name (added as a tag)</label><input name="list" autocomplete="off" placeholder="For example: Kinzel Springs lots"></div>
+          <div class="f"><label>Who are these people?</label><select name="who">${opts([{ value: 'prospect', label: 'Owners I want to reach. They have not contacted me' }, { value: 'lead', label: 'Leads, clients or contacts I already have' }], auto ? 'prospect' : 'lead')}</select></div></div>
+          <div class="imp-sum" id="impSum"></div>
+          <div class="table-wrap imp"><table><thead><tr><th>Column in the file</th><th>Example</th><th>Import as</th></tr></thead><tbody>${order.map((i) => `<tr><td><b>${esc(head[i] || 'Column ' + (i + 1))}</b></td><td class="sub">${esc(example(i))}</td><td>${sel(i)}</td></tr>`).join('')}</tbody></table></div>`,
+        onOpen(form) {
+          const opt = () => ({ list: form.elements.list.value, prospect: form.elements.who.value === 'prospect', source: 'DealMachine' });
+          const calc = () => { plan0 = planImport(rows, map, opt()); const r = plan0; const first = [...r.P.values()].slice(0, 3).map((p) => { const x = [...r.X.values()].find((y) => (y.people || []).some((l) => l.personId === p.id)); return `<li>${esc(fullName(p))}${p.phones[0] ? ' · ' + esc(fmtPhone(p.phones[0])) : ''}${p.emails[0] ? ' · ' + esc(p.emails[0]) : ''}${x ? ' · ' + esc(propLabel(x)) : ''}</li>`; }).join('');
+            $('#impSum', form).innerHTML = `<b>${many(r.newP.size, 'new person', 'new people')}, ${r.hitP.size} already in your CRM${r.isProp ? `. ${many(r.newX.size, 'new property', 'new properties')}, ${r.hitX.size} already in your CRM` : ''}${r.skipped ? `. ${many(r.skipped, 'empty row')} skipped` : ''}.</b><div class="sub">Records you already have only gain missing details; nothing you entered is replaced.</div>${first ? `<ul>${first}</ul>` : ''}${r.notes.length ? `<details><summary>${many(r.notes.length, 'thing')} to check</summary><ul>${r.notes.slice(0, 40).map((t) => `<li>${esc(t)}</li>`).join('')}</ul></details>` : ''}`; };
+          $$('[data-col]', form).forEach((s) => s.onchange = () => { map[Number(s.dataset.col)] = s.value; calc(); }); form.elements.who.onchange = calc; let t = 0; form.elements.list.oninput = () => { clearTimeout(t); t = setTimeout(calc, 300); }; calc();
+          form._opt = opt; form._calc = calc;
+        },
+        onSubmit(f, form) {
+          const r = planImport(rows, map, { list: f.list, prospect: f.who === 'prospect', source: 'DealMachine' });
+          if (!r.P.size && !r.X.size) { toast('Match a name, phone, email, address or parcel column first'); return false; }
+          undoFn = commitImport(r); const tag = f.list.trim();
+          setTimeout(() => { if (tag) { setList('all'); LS.f = { tag }; go('people'); } render();
+            ask(`Imported ${many(r.newP.size, 'person', 'people')}${r.hitP.size ? `. ${r.hitP.size} already in your CRM` : ''}${r.isProp ? `. ${many(r.newX.size, 'property', 'properties')} added, ${r.hitX.size} matched` : ''}.${r.notes.length ? `\n\n${r.notes.slice(0, 8).join('\n')}${r.notes.length > 8 ? `\nand ${r.notes.length - 8} more` : ''}` : ''}`, { info: true, choices: [{ label: 'Done', value: 'ok' }, { label: 'Undo this import', value: 'undo' }] }).then((c) => { if (c === 'undo') { undoFn(); setList('all'); render(); toast('Import undone'); } }); }, 0);
+        } });
+    });
+  }
+
+  // ========== structured property details ==========
+  const YNU = ['Yes', 'No', 'Unknown'];
+  const SPECS = {
+    land: { label: 'Land and build details', fields: [['subdivision', 'Subdivision'], ['lot', 'Lot'], ['slope', 'Slope', ['Flat', 'Gentle', 'Moderate', 'Steep', 'Unknown']], ['frontage', 'Road frontage'], ['roadAccess', 'Road access', ['Public paved', 'Public gravel', 'Private road', 'Easement only', 'None', 'Unknown']], ['driveway', 'Driveway cut', YNU], ['easements', 'Easements'], ['survey', 'Survey', ['On file', 'Ordered', 'None', 'Unknown']], ['septicStatus', 'Septic status', ['Permit on file', 'Perc passed', 'Perc failed', 'Soil test ordered', 'Not tested', 'On sewer', 'Unknown']], ['permitBeds', 'Bedrooms permitted'], ['soilDate', 'Soil test date'], ['water', 'Water', ['City water', 'Well in place', 'Well needed', 'Unknown']], ['sewer', 'Sewer at street', YNU], ['electric', 'Electric at street', YNU], ['internet', 'Internet available', YNU], ['zoning', 'Zoning'], ['strAllowed', 'Short-term rental allowed', YNU], ['hoa', 'HOA or POA'], ['setbacks', 'Setbacks'], ['flood', 'Flood zone'], ['view', 'View and topography'], ['score', 'Buildability', ['A: ready to build', 'B: small issues', 'C: major work', 'D: likely unbuildable', 'Not assessed']], ['blockers', 'Build blockers', 'area'], ['builderInterest', 'Builder interest'], ['likelyBuild', 'Likely build'], ['finishedValue', 'Estimated finished value'], ['maxLot', 'Most a builder should pay for the lot']] },
+    cabin: { label: 'Home, cabin and rental details', fields: [['sqft', 'Square feet'], ['year', 'Year built'], ['sleeps', 'Sleeps'], ['parking', 'Parking'], ['view', 'View and topography'], ['strAllowed', 'Short-term rental allowed', YNU], ['strPermit', 'Rental permit status', ['Active', 'Applied for', 'Expired', 'None', 'Unknown']], ['gross', 'Gross rental revenue'], ['rentalHistory', 'Rental history', 'area'], ['manager', 'Management company'], ['revEstimate', 'Revenue estimate'], ['expenses', 'Yearly expenses'], ['returns', 'Cap rate and return notes'], ['amenities', 'Amenities', 'area'], ['furnishings', 'Furnishings included'], ['maintenance', 'Deferred maintenance', 'area'], ['airbnb', 'Airbnb or VRBO link']] },
+    build: { label: 'New construction', fields: [['builder', 'Builder'], ['plan', 'Plan'], ['buildStage', 'Build stage', ['Planning', 'Permitting', 'Site work', 'Foundation', 'Framing', 'Mechanicals', 'Drywall', 'Finishes', 'Complete']], ['completion', 'Estimated completion'], ['selections', 'Selections'], ['buildPermits', 'Permits and inspections'], ['draws', 'Draws'], ['presale', 'Pre-sale status'], ['marketing', 'Marketing history', 'area']] },
+  };
+  const LINKS = [['flexmls', 'Flexmls or Realtracs'], ['county', 'County record'], ['dealmachine', 'DealMachine'], ['dotloop', 'Dotloop'], ['drive', 'Drive folder'], ['website', 'Website page'], ['facebook', 'Facebook post']];
+  const MARKET = ['For sale', 'Coming soon', 'Owner may sell', 'Under contract', 'Sold', 'Not for sale', 'Owner prospect'];
+  const specFor = (kind) => (/land/i.test(kind) ? 'land' : /commercial/i.test(kind) ? '' : 'cabin');
+  const okLink = (u) => /^https:\/\//i.test(String(u || '').trim());
+  function propFieldsHtml(x) {
+    const f = x.f || {}; const l = x.links || {};
+    const input = ([k, label, t], g) => { const n = `f_${g}_${k}`; return t === 'area' ? `<div class="f full"><label>${label}</label><textarea class="short" name="${n}">${esc(f[k])}</textarea></div>` : Array.isArray(t) ? `<div class="f"><label>${label}</label><select name="${n}">${opts(f[k] && !t.includes(f[k]) ? t.concat([f[k]]) : t, f[k] || '', 'Not set')}</select></div>` : `<div class="f"><label>${label}</label><input name="${n}" value="${esc(f[k])}" autocomplete="off"></div>`; };
+    return Object.entries(SPECS).map(([g, s]) => `<details class="more-fields" data-spec="${g}" ${specFor(x.kind) === g || (g === 'build' && f.builder) ? 'open' : ''}><summary>${s.label}</summary><div class="form-grid">${s.fields.map((d) => input(d, g)).join('')}</div></details>`).join('')
+      + `<details class="more-fields" ${Object.keys(l).length ? 'open' : ''}><summary>Links</summary><div class="form-grid">${LINKS.map(([k, label]) => `<div class="f"><label>${label}</label><input name="l_${k}" value="${esc(l[k])}" placeholder="https://" inputmode="url" autocomplete="off"></div>`).join('')}</div></details>`;
+  }
+  // The same field (view, short-term rental) can sit in two groups. The group the person changed wins.
+  function readPropFields(x, d) {
+    const old = x.f || {}; const f = Object.assign({}, old); let badLink = 0;
+    Object.entries(SPECS).forEach(([g, s]) => s.fields.forEach(([k]) => { const v = d[`f_${g}_${k}`]; if (v === undefined) return; const t = String(v).trim(); if (t !== String(old[k] || '')) f[k] = t; }));
+    Object.keys(f).forEach((k) => { if (f[k] === '') delete f[k]; });
+    const links = {}; LINKS.forEach(([k]) => { const v = String(d['l_' + k] || '').trim(); if (okLink(v)) links[k] = v; else if (v) badLink++; });
+    x.f = f; x.links = links;
+    const price = d.price ? Number(d.price) : ''; if (String(price) !== String(x.price || '')) { x.priceHist = (x.priceHist || []).concat([{ at: todayStr(), price }]).slice(-40); x.price = price; } x.market = d.market || '';
+    return badLink;
+  }
+  function landGaps(x) {
+    if (!/land/i.test(x.kind)) return []; const f = x.f || {}; const open = (k) => !f[k] || /^(unknown|not tested|not assessed)$/i.test(f[k]);
+    return [['survey', 'survey'], ['roadAccess', 'road access'], ['septicStatus', 'septic or soil test'], ['water', 'water'], ['electric', 'electric'], ['zoning', 'zoning'], ['strAllowed', 'short-term rental rules'], ['hoa', 'HOA rules'], ['flood', 'flood zone']].filter(([k]) => open(k)).map((y) => y[1]);
+  }
+  function propFacts(x, fact, block) {
+    const f = x.f || {}; const seen = new Set(); let out = fact('Asking price', x.price ? money(x.price) : '') + fact('Availability', x.market);
+    const order = [specFor(x.kind), 'land', 'cabin', 'build'].filter((g, i, a) => g && a.indexOf(g) === i);
+    order.forEach((g) => SPECS[g].fields.forEach(([k, label, t]) => { if (seen.has(k) || !f[k]) return; seen.add(k); if (k === 'airbnb' && okLink(f[k])) { out += `<div class="fact"><div class="k">${label}</div><div class="v"><a href="${esc(f[k])}" target="_blank" rel="noopener noreferrer">Open listing</a></div></div>`; return; } const moneyish = ['gross', 'revEstimate', 'expenses', 'finishedValue', 'maxLot'].includes(k) && /^\d+(\.\d+)?$/.test(f[k]); out += t === 'area' ? block(label, f[k]) : fact(label, moneyish ? money(f[k]) : f[k]); }));
+    return out;
+  }
+  function propExtraCards(x) {
+    const o = x.own || {}; const gaps = landGaps(x); const links = LINKS.filter(([k]) => okLink((x.links || {})[k])); const hist = (x.priceHist || []).filter((h) => h.price !== '');
+    const row = (k, v) => (v || v === 0 ? `<div class="fact"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>` : '');
+    const ownHtml = row('Absentee owner', o.absentee) + row('Owner type', o.type) + row('Last sale', o.since ? fmtDate(o.since) : '') + row('Years owned', o.years) + row('Last sale price', o.salePrice ? money(o.salePrice) : '') + row('Estimated value', o.value ? money(o.value) : '') + row('Estimated equity', o.equity ? money(o.equity) + (o.equityPct ? ` (${o.equityPct}%)` : '') : o.equityPct ? o.equityPct + '%' : '') + row('Loan balance', o.loan ? money(o.loan) : '') + row('Contact lookup', o.skip) + row('Lists', (o.lists || []).join(', ')) + row('Imported', o.importedAt ? fmtDate(o.importedAt) : '');
+    return `${gaps.length ? `<div class="notice span-2">Still to verify on this land: ${esc(gaps.join(', '))}.</div>` : ''}
+      ${links.length ? `<div class="btn-row span-2">${links.map(([k, label]) => `<a class="btn sm" href="${esc(x.links[k])}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`).join('')}</div>` : ''}
+      ${showCard(x)}
+      ${ownHtml ? `<div class="card"><div class="card-h"><h2>Ownership</h2><span class="sub">From your import. Check the county record</span></div><div class="card-b facts">${ownHtml}</div></div>` : ''}
+      ${hist.length > 1 ? `<div class="card"><div class="card-h"><h2>Price history</h2></div>${hist.slice().reverse().map((h) => `<div class="row"><div class="grow"><div class="t reg">${money(h.price)}</div></div><span class="sub">${fmtDate(h.at)}</span></div>`).join('')}</div>` : ''}`;
+  }
+
+  // ========== buyer criteria and matching ==========
+  const terms = (s) => String(s || '').split(/[,;\n]/).map((t) => t.trim()).filter(Boolean);
+  const wantsKinds = (s) => { const t = String(s || ''); const k = []; if (/\bland|\blot|acre/i.test(t)) k.push('Land / lot'); if (/cabin|chalet|str\b|short.?term/i.test(t)) k.push('Cabin / STR'); if (/single|home|house|resid/i.test(t)) k.push('Single family'); if (/condo|town/i.test(t)) k.push('Condo'); if (/multi|duplex/i.test(t)) k.push('Multi-family'); if (/commerc/i.test(t)) k.push('Commercial'); return k; };
+  const hasCriteria = (p) => !!(p.priceMax || p.priceMin || p.areas || p.propertyType || (p.buy && Object.values(p.buy).some(Boolean)));
+  const onMarket = (x) => ['', 'For sale', 'Coming soon', 'Owner may sell'].includes(x.market || '');
+  function matchOf(p, x) {
+    const b = p.buy || {}; const f = x.f || {}; const yesL = [], noL = [], unk = []; let breaker = false;
+    const text = [x.address, x.city, x.county, x.kind, x.status, x.septic, x.permits, x.utilities, x.access].concat(Object.values(f)).join(' · ').toLowerCase();
+    const check = (label, known, ok, bad) => { if (!known) unk.push(label); else if (ok) yesL.push(label); else noL.push(bad || label); };
+    if (p.priceMax) check(x.price ? `${money(x.price)} is in budget` : 'price', !!x.price, Number(x.price) <= Number(p.priceMax), `${money((Number(x.price) || 0) - Number(p.priceMax))} over budget`);
+    const kinds = wantsKinds(p.propertyType); if (kinds.length) check(x.kind, !!x.kind && x.kind !== 'Other', kinds.includes(x.kind), `${x.kind}, wants ${p.propertyType}`);
+    const areas = terms(p.areas); if (areas.length) { const place = [x.city, x.county, x.address, f.subdivision].join(' ').toLowerCase(); const hit = areas.find((a) => place.includes(a.toLowerCase())); check(hit || 'location', !!(hit || x.city), !!hit, `in ${x.city}, wants ${areas.join(' or ')}`); }
+    [['beds', 'bedrooms', x.beds || f.permitBeds], ['baths', 'bathrooms', x.baths], ['acres', 'acres', x.acres], ['sleeps', 'sleeps', f.sleeps]].forEach(([k, label, val]) => { if (b[k]) { const v = num(val == null ? '' : val); const say = (z) => (k === 'sleeps' ? `sleeps ${z}` : `${z} ${label}`); check(v === '' ? label : say(v), v !== '', v >= Number(b[k]), `${say(v)}, wants ${b[k]}`); } });
+    if (b.use === 'Short-term rental') check('short-term rental allowed', /^(yes|no)$/i.test(f.strAllowed || ''), f.strAllowed === 'Yes', 'short-term rental not allowed');
+    terms(b.view).concat(terms(b.must)).forEach((t) => check(t, text.includes(t.toLowerCase()), true));
+    terms(b.breakers).forEach((t) => { if (text.includes(t.toLowerCase())) { breaker = true; noL.push(`deal-breaker: ${t}`); } });
+    const total = yesL.length + noL.length + unk.length;
+    return { yes: yesL, no: noL, unk, breaker, total, rank: total ? yesL.length / total - noL.length * 0.2 - (breaker ? 2 : 0) : -9 };
+  }
+  const SHOWN = ['Sent', 'Viewed', 'Liked', 'Passed', 'Showing'];
+  const shownOf = (x, pid) => (x.shown || []).find((s) => s.personId === pid);
+  function matchRow(p, x, onProp) {
+    const m = matchOf(p, x); const s = shownOf(x, p.id);
+    return `<div class="row match" ${onProp ? `data-open="${esc(p.id)}"` : `data-prop="${esc(x.id)}"`}><div class="grow"><div class="t">${esc(onProp ? fullName(p) : propLabel(x))} ${s ? `<span class="badge ${s.status === 'Passed' ? 'red' : s.status === 'Liked' || s.status === 'Showing' ? 'green' : 'gold'}">${esc(s.status)}</span>` : ''}</div>
+      ${m.yes.length ? `<div class="m"><b class="mk ok">Fits:</b> ${esc(m.yes.join(', '))}</div>` : ''}${m.no.length ? `<div class="m"><b class="mk no">Does not fit:</b> ${esc(m.no.join(', '))}</div>` : ''}${m.unk.length ? `<div class="m"><b class="mk">Not known:</b> ${esc(m.unk.join(', '))}</div>` : ''}${s && s.reason ? `<div class="m">Passed because: ${esc(s.reason)}</div>` : ''}</div>
+      <div class="match-a"><span class="sub">${m.yes.length} of ${m.total}</span><select data-shown="${esc(p.id)}|${esc(x.id)}" aria-label="Track ${esc(onProp ? fullName(p) : propLabel(x))}">${opts(SHOWN, s ? s.status : '', 'Track')}</select><button class="btn sm" data-writeabout="${esc(p.id)}|${esc(x.id)}">Write</button></div></div>`;
+  }
+  const buyersFor = (x) => S.people.filter((p) => openStage(p) && !isProspect(p) && !p.dnc && hasCriteria(p) && !(x.people || []).some((l) => l.personId === p.id && l.role === 'Owner')).map((p) => ({ p, m: matchOf(p, x) })).filter((r) => r.m.yes.length && !r.m.breaker || shownOf(x, r.p.id)).sort((a, b) => b.m.rank - a.m.rank);
+  const propsFor = (p) => S.properties.filter((x) => (onMarket(x) && !(x.people || []).some((l) => l.personId === p.id && l.role === 'Owner')) || shownOf(x, p.id)).map((x) => ({ x, m: matchOf(p, x) })).filter((r) => r.m.yes.length && !r.m.breaker || shownOf(r.x, p.id)).sort((a, b) => b.m.rank - a.m.rank);
+  function showCard(x) {
+    const list = buyersFor(x); if (!onMarket(x) && !(x.shown || []).length) return '';
+    return `<div class="card span-2"><div class="card-h"><h2>Who should see this?</h2><span class="sub">Compared with each buyer's criteria</span></div>${list.length ? list.slice(0, 10).map((r) => matchRow(r.p, x, true)).join('') : '<div class="empty">No buyer matches yet. Add criteria on a buyer\'s page, and a price, type and city here.</div>'}</div>`;
+  }
+  function criteriaCard(p) {
+    const b = p.buy || {}; const owner = isProspect(p); if (owner && !hasCriteria(p)) return '';
+    const bits = [[p.propertyType, ''], [p.areas, ''], [p.priceMin || p.priceMax ? `${p.priceMin ? money(p.priceMin) + ' to ' : 'up to '}${p.priceMax ? money(p.priceMax) : 'any price'}` : '', ''], [b.beds, '+ bedrooms'], [b.baths, '+ bathrooms'], [b.acres, '+ acres'], [b.sleeps, '', 'sleeps '], [b.use, ''], [b.finance, ''], [b.view, '', 'view: '], [b.must, '', 'must have: '], [b.breakers, '', 'deal-breakers: ']].filter((y) => y[0]).map(([v, s, pre]) => (pre || '') + v + s);
+    const list = hasCriteria(p) ? propsFor(p) : [];
+    return `<div class="card"><div class="card-h"><h2>What fits this buyer?</h2><div class="spacer"></div><button class="btn sm" data-criteria>${bits.length ? 'Edit' : 'Add criteria'}</button></div>
+      ${bits.length ? `<div class="card-b sub crit">${esc(bits.join(' · '))}</div>` : '<div class="empty">Add what they are looking for to compare it with your properties.</div>'}
+      ${list.slice(0, 8).map((r) => matchRow(p, r.x, false)).join('')}${bits.length && !list.length ? '<div class="empty">None of your available properties fit yet.</div>' : ''}</div>`;
+  }
+  function editCriteria(p) {
+    const b = p.buy || {}; const f = (n, l, v, ph, t) => `<div class="f"><label>${l}</label><input name="${n}" value="${esc(v)}" placeholder="${esc(ph || '')}" ${t ? 'inputmode="decimal"' : ''} autocomplete="off"></div>`;
+    modal({ title: `What ${fullName(p)} is looking for`, wide: true, body: `<div class="form-grid">${f('propertyType', 'Property type', p.propertyType, 'Cabin, land, single family')}${f('areas', 'Areas', p.areas, 'Townsend, Wears Valley')}${f('priceMin', 'Price from', p.priceMin, '', 1)}${f('priceMax', 'Price up to', p.priceMax, '', 1)}${f('beds', 'Bedrooms, at least', b.beds, '', 1)}${f('baths', 'Bathrooms, at least', b.baths, '', 1)}${f('acres', 'Acres, at least', b.acres, '', 1)}${f('sleeps', 'Sleeps, at least', b.sleeps, '', 1)}
+      <div class="f"><label>Use</label><select name="use">${opts(['Primary home', 'Second home', 'Short-term rental', 'Investment', 'Build on it'], b.use || '', 'Not known')}</select></div><div class="f"><label>Financing</label><select name="finance">${opts(['Cash', 'Pre-approved', 'Needs pre-approval', 'Needs to sell first', '1031 exchange'], b.finance || '', 'Not known')}</select></div>
+      <div class="f full"><label>View or topography</label><input name="view" value="${esc(b.view)}" placeholder="Mountain view, creek, gentle" autocomplete="off"></div><div class="f full"><label>Must have</label><input name="must" value="${esc(b.must)}" placeholder="Hot tub, garage, paved road" autocomplete="off"><div class="hint">Separate with commas. Each one is looked for in the property's details.</div></div><div class="f full"><label>Deal-breakers</label><input name="breakers" value="${esc(b.breakers)}" placeholder="Steep, private road" autocomplete="off"></div></div>`,
+      onSubmit(d) { ['propertyType', 'areas'].forEach((k) => { p[k] = d[k].trim(); }); ['priceMin', 'priceMax'].forEach((k) => { p[k] = num(d[k]); }); p.buy = {}; ['beds', 'baths', 'acres', 'sleeps'].forEach((k) => { p.buy[k] = num(d[k]); }); ['use', 'finance', 'view', 'must', 'breakers'].forEach((k) => { p.buy[k] = d[k].trim(); }); save(); render(); toast('Criteria saved'); } });
+  }
+  function trackShown(pid, xid, status) {
+    const p = person(pid), x = prop(xid); if (!p || !x) return;
+    const put = (reason) => { x.shown = (x.shown || []).filter((s) => s.personId !== pid); if (status) x.shown.push({ personId: pid, status, at: new Date().toISOString(), reason: reason || '' }); logEvent(pid, 'system', status ? `${propLabel(x)}: ${status.toLowerCase()}${reason ? '. ' + reason : ''}` : `${propLabel(x)}: tracking cleared`); save(); render(); if (status === 'Showing') editAppt(null, { title: 'Showing: ' + propLabel(x), personId: pid, location: [x.address, x.city].filter(Boolean).join(', ') }); };
+    if (status === 'Passed') ask(`Why did ${fullName(p)} pass on ${propLabel(x)}?`, { input: true, optional: true, placeholder: 'Too steep, over budget, wrong area', ok: 'Save' }).then((r) => { if (r === false || r === null || r === undefined) { render(); return; } put(typeof r === 'string' ? r.trim() : ''); }); else put('');
+  }
+  function writeAbout(pid, xid) {
+    const p = person(pid), x = prop(xid); if (!p || !x) return; const f = x.f || {};
+    const line = [x.price ? money(x.price) : '', x.beds ? x.beds + ' bedrooms' : '', x.acres ? x.acres + ' acres' : ''].filter(Boolean).join(', '); const link = ['website', 'flexmls'].map((k) => (x.links || {})[k]).find(okLink) || (okLink(x.link) ? x.link : '');
+    const ch = p.emails.length && !optedOut(p, 'email') ? 'email' : 'text';
+    const body = `Hi ${p.firstName || 'there'},\n\nI came across a property that lines up with what you told me you want: ${x.address || propLabel(x)}${x.city ? ' in ' + x.city : ''}${line ? ` (${line})` : ''}.${link ? `\n\n${link}` : ''}\n\nWould you like to see it?\n\n${S.settings.agentName || ''}`;
+    Object.assign(draft, { pid, note: '', call: '', text: '', email: '', subject: '' }); draft[ch] = body; if (ch === 'email') draft.subject = `${x.address || propLabel(x)}${x.city ? ', ' + x.city : ''}`; tab = ch; go('person-' + pid); toast('Draft ready. Check it before you send');
+  }
+
+  // ========== lead intake ==========
+  const INTAKE_FROM = ['Facebook Messenger', 'Text message', 'Website', 'Slack / Kleer', 'Email', 'Phone call', 'Open House', 'Other'];
+  const pendingIntake = () => S.intake.filter((i) => i.status === 'new').sort((a, b) => a.at.localeCompare(b.at));
+  const STREET_RE = /\b\d{1,6}\s+(?:[A-Za-z0-9.'-]+\s+){1,4}(?:rd|road|st|street|ln|lane|dr|drive|ave|avenue|ct|court|cir|circle|hwy|highway|blvd|trl|trail|pl|place|pkwy|way|loop|cove|hollow|ridge|run|pass|path|view)\b\.?/i;
+  function readIntake(it) {
+    const l = parseLead(it.raw); const t = it.raw.toLowerCase(); const ak = ' ' + addrKey(it.raw.replace(/,/g, ' ')) + ' ';
+    const known = S.properties.find((x) => { const k = addrKey(x.address); return (/^[1-9]/.test(k) && ak.includes(' ' + k + ' ')) || (x.parcel && parcelKey(x.parcel).length >= 6 && parcelKey(t).includes(parcelKey(x.parcel))); });
+    const m = it.raw.match(STREET_RE); const probe = { id: '', firstName: l.firstName, lastName: l.lastName, phones: l.phones, emails: l.emails };
+    const same = S.people.filter((p) => p.stage !== 'Trash' && sharesContact(p, probe)); const named = nameKey(probe) ? S.people.filter((p) => p.stage !== 'Trash' && nameKey(p) === nameKey(probe) && !same.includes(p)) : [];
+    return { l, prop: known || null, addr: known ? '' : m ? m[0].replace(/\.$/, '') : '', same, named, stop: STOP_RE.test(it.raw) };
+  }
+  const leadSource = (from) => ({ 'Facebook Messenger': 'Facebook', 'Text message': 'Other', 'Slack / Kleer': 'Website', 'Phone call': 'Sign Call' }[from] || from);
+  function pasteIntake() {
+    const m = modal({ title: 'Paste a message', wide: true, submit: 'Read it', body: `<div class="form-grid"><div class="f full"><label>Message</label><textarea name="raw" class="tall" placeholder="Paste the whole message: a Messenger chat, a text, a website form or a Slack lead"></textarea></div>
+        <div class="f"><label>Where it came from</label><select name="from">${opts(INTAKE_FROM, INTAKE_FROM[0])}</select></div><div class="f"><label>Ad or campaign, if any</label><input name="campaign" autocomplete="off" placeholder="For example: Gnatty Branch ad"></div></div>`,
+      onSubmit(f) { const raw = f.raw.trim(); if (!raw) { toast('Paste the message first'); return false; }
+        const go1 = () => { m.close(); const it = { id: uid(), at: new Date().toISOString(), from: f.from, campaign: f.campaign.trim(), raw: raw.slice(0, 6000), status: 'new' }; S.intake.push(it); S.settings.onboarded = true; save(); if (route !== 'inbox') go('inbox'); else render(); setTimeout(() => handleIntake(it), 0); };
+        if (sensitive(raw)) { guard(raw, go1); return false; } go1(); return false; } });
+  }
+  // it.gmail marks an email lead, which is not stored in the queue: Gmail keeps the original.
+  function handleIntake(it, hooks) {
+    hooks = hooks || {}; const s = S.settings; const r = hooks.lead ? Object.assign(readIntake(it), { l: hooks.lead }) : readIntake(it); const l = r.l; const probe = { id: '', firstName: l.firstName, lastName: l.lastName, phones: l.phones, emails: l.emails };
+    if (hooks.lead) { r.same = S.people.filter((p) => p.stage !== 'Trash' && sharesContact(p, probe)); r.named = nameKey(probe) ? S.people.filter((p) => p.stage !== 'Trash' && nameKey(p) === nameKey(probe) && !r.same.includes(p)) : []; }
+    const cands = r.same.concat(r.named); const src = l.source || leadSource(it.from); const sources = s.sources.includes(src) ? s.sources : s.sources.concat([src]); const label = () => (r.same.length ? 'Save to their record' : 'Add Person');
+    modal({ title: 'Handle this lead', wide: true, submit: label(),
+      body: `<div class="raw pre">${esc(it.raw.slice(0, 1500))}</div>
+        ${r.stop ? '<div class="notice warn">This message may be asking you to stop contacting them. Read it before adding a plan.</div>' : ''}
+        ${r.same.length ? `<div class="notice">${esc(fullName(r.same[0]))} already has this phone or email, so this will be added to their record.</div>` : r.named.length ? `<div class="notice">You already have someone named ${esc(fullName(r.named[0]))}. Choose them below if it is the same person.</div>` : ''}
+        <div class="form-grid"><div class="f full"><label>Person</label><select name="who">${opts([{ value: '', label: 'New person' }].concat(cands.map((p) => ({ value: p.id, label: `${fullName(p)} (${p.stage})` }))), r.same[0] ? r.same[0].id : '')}</select></div>
+        <div class="f"><label>First name</label><input name="firstName" value="${esc(l.firstName)}" autocomplete="off"></div><div class="f"><label>Last name</label><input name="lastName" value="${esc(l.lastName)}" autocomplete="off"></div>
+        <div class="f"><label>Phone</label><input name="phones" value="${esc(l.phones.map(fmtPhone).join(', '))}" inputmode="tel" autocomplete="off"></div><div class="f"><label>Email</label><input name="emails" value="${esc(l.emails.join(', '))}" inputmode="email" autocomplete="off"></div>
+        <div class="f"><label>Source</label><select name="source">${opts(sources, src)}</select></div><div class="f"><label>Ad or campaign</label><input name="campaign" value="${esc(it.campaign)}" autocomplete="off"></div>
+        <div class="f"><label>Property</label><select name="pid">${opts([].concat(r.addr ? [{ value: 'new', label: 'Add ' + r.addr }] : [], S.properties.slice().sort((a, b) => propLabel(a).localeCompare(propLabel(b))).map((x) => ({ value: x.id, label: propLabel(x) + (x.city ? ', ' + x.city : '') }))), r.prop ? r.prop.id : '', 'None')}</select></div><div class="f"><label>Their connection to it</label><select name="role">${opts(PROP_ROLES, 'Asked about it')}</select></div>
+        <div class="f"><label>Permission they gave</label><select name="perm">${opts([{ value: 'text', label: 'Agreed to texts' }, { value: 'email', label: 'Agreed to email' }, { value: 'both', label: 'Agreed to texts and email' }], '', 'Not recorded')}</select></div>
+        <div class="f"><label>Action plan</label><select name="planId">${opts(S.plans.map((x) => ({ value: x.id, label: x.name })), r.same.length || r.stop ? '' : s.newLeadPlanId || '', 'None')}</select></div>
+        <div class="f full"><label>Next step</label><select name="follow">${opts([{ value: 'reply', label: 'Reply today' }, { value: 'call', label: 'Call today' }, { value: 'none', label: 'No extra task' }], s.newLeadPlanId && !r.same.length && !r.stop ? 'none' : 'reply')}</select></div></div>`,
+      onOpen(form) { const w = form.elements.who; w.onchange = () => { $('[type=submit]', form).textContent = w.value ? 'Save to their record' : 'Add Person'; }; },
+      onSubmit(f) {
+        const phones = splitList(f.phones).map(digits).filter(Boolean), emails = splitList(f.emails).map((e) => e.toLowerCase()); let p = f.who ? person(f.who) : null;
+        if (!p && !f.firstName.trim() && !f.lastName.trim() && !phones.length && !emails.length) { toast('Enter a name, phone or email'); return false; }
+        const probe2 = { id: '', phones, emails }; const clash = !p && S.people.find((o) => o.stage !== 'Trash' && sharesContact(o, probe2));
+        if (clash && !(it.dupOk)) { setTimeout(() => ask(`${fullName(clash)} already has this phone or email.`, { choices: [{ label: 'Save to ' + fullName(clash), value: 'use' }, { label: 'Add as a separate person', value: 'add' }] }).then((c) => { if (c === 'use') finish(clash, f, phones, emails); else if (c === 'add') finish(null, f, phones, emails); else if (!hooks.lead) render(); }), 0); return; }
+        finish(p, f, phones, emails);
+      } });
+    function finish(p, f, phones, emails) {
+      const isNew = !p; const when = it.at;
+      if (isNew) { p = blankPerson({ firstName: f.firstName.trim(), lastName: f.lastName.trim(), phones, emails, source: f.source, created: when }); S.people.push(p); logEvent(p.id, 'system', `Person added. Source: ${p.source}`); }
+      else { phones.forEach((y) => { if (!p.phones.some((z) => last10(z) === last10(y))) p.phones.push(y); }); emails.forEach((y) => { if (!p.emails.some((z) => normEmail(z) === normEmail(y))) p.emails.push(y); }); if (!p.firstName && !p.lastName) { p.firstName = f.firstName.trim(); p.lastName = f.lastName.trim(); } }
+      if (f.campaign.trim()) p.campaign = f.campaign.trim(); 
+      if (hooks.log) hooks.log(p); else logEvent(p.id, it.from === 'Email' ? 'email' : it.from === 'Phone call' ? 'call' : 'text', it.raw, { dir: 'in', date: when, from: it.from, outcome: it.from === 'Email' || it.from === 'Text message' ? '' : it.from });
+      if (r.stop) p.consentFlag = it.from === 'Email' ? 'email' : 'message';
+      if (!isNew) heardFrom(p, 'text'); delete p.prospect; if (!p.lastReply || p.lastReply < when) p.lastReply = when;
+      if (f.perm) (f.perm === 'both' ? ['text', 'email'] : [f.perm]).forEach((ch) => { if (optedOut(p, ch)) return; p.consent = Object.assign({}, p.consent || {}); p.consent[ch] = { s: 'yes', at: localDay(when), how: f.source === 'Website' ? 'Website form' : f.perm === 'email' ? 'Email reply' : 'Text reply', note: `From their ${it.from} message` }; });
+      let x = null; if (f.pid === 'new') { x = findProperty(r.addr, '') || blankProp({ address: r.addr }); if (!prop(x.id)) S.properties.push(x); } else if (f.pid) x = prop(f.pid);
+      if (x && !(x.people || []).some((l2) => l2.personId === p.id)) linkPersonToProp(x, p.id, f.role);
+      if (f.planId) applyPlan(p.id, f.planId);
+      if (f.follow !== 'none') S.tasks.push({ id: uid(), personId: p.id, title: f.follow === 'call' ? `Call ${p.firstName || fullName(p)} back` : `Reply to ${p.firstName || fullName(p)}`, type: f.follow === 'call' ? 'Call' : it.from === 'Email' ? 'Email' : 'Text', due: todayStr(), done: false, auto: 'reply', why: `They wrote to you (${it.from})` });
+      if (hooks.done) hooks.done(p); else Object.assign(it, { status: 'done', personId: p.id, doneAt: new Date().toISOString(), raw: it.raw.slice(0, 160) });
+      const old = S.intake.filter((i) => i.status !== 'new').sort((a, b) => String(b.doneAt || '').localeCompare(String(a.doneAt || ''))).slice(100).map((i) => i.id); if (old.length) S.intake = S.intake.filter((i) => !old.includes(i.id));
+      S.settings.onboarded = true; save(); toast(isNew ? `Added <b>${esc(fullName(p))}</b>` : `Saved to <b>${esc(fullName(p))}</b>`); go('person-' + p.id);
+    }
+  }
+  function draftReply(it) {
+    const r = readIntake(it); const place = r.prop ? propLabel(r.prop) : r.addr; const first = r.l.firstName || (r.same[0] && r.same[0].firstName) || 'there';
+    const text = `Hi ${first}, this is ${S.settings.agentName || 'your agent'}. Thanks for reaching out${place ? ` about ${place}` : ''}. When is a good time for a quick call today?`;
+    modal({ title: 'Draft a reply', submit: 'Copy', body: `<p class="sub lead">Change it as you like, then paste it where they wrote to you. Nothing is sent from here.</p><textarea name="t" class="tall">${esc(text)}</textarea>`, onSubmit(f) { copyText(f.t).then((ok) => toast(ok ? 'Copied. Paste it into the conversation' : 'Copying is blocked here. Select the text and copy it')); if (r.same[0]) logEvent(r.same[0].id, 'system', 'Drafted a reply to their message'); } });
+  }
+  function intakeCard() {
+    const list = pendingIntake(); const done = S.intake.filter((i) => i.status !== 'new').sort((a, b) => String(b.doneAt || '').localeCompare(String(a.doneAt || ''))).slice(0, 15);
+    const card = (it) => { const r = readIntake(it); const who = [r.l.firstName, r.l.lastName].filter(Boolean).join(' ') || (r.same[0] ? fullName(r.same[0]) : '') || r.l.emails[0] || fmtPhone(r.l.phones[0] || '') || 'Unknown sender'; const c = r.same[0];
+      return `<div class="row mailrow"><div class="avatar">${esc((who[0] || '?').toUpperCase())}</div><div class="grow"><div class="t">${esc(who)} <span class="badge">${esc(it.from)}</span>${it.campaign ? ` <span class="badge">${esc(it.campaign)}</span>` : ''}${c ? ' <span class="badge green">In your CRM</span>' : r.named.length ? ' <span class="badge gold">Possible duplicate</span>' : ''}${r.stop ? ' <span class="badge red">May be opting out</span>' : ''}<span class="m when">${ago(it.at)}</span></div>
+        <div class="m pre raw-s">${esc(it.raw.slice(0, 320))}</div><div class="m">${esc([r.l.phones.map(fmtPhone).join(', '), r.l.emails.join(', '), r.prop ? 'Your property: ' + propLabel(r.prop) : r.addr ? 'Mentions ' + r.addr : '', c ? `Text permission: ${consentText(consent(c, 'text')).toLowerCase()}` : ''].filter(Boolean).join(' · '))}</div></div>
+        <div class="mail-acts"><button class="btn sm primary" data-ihandle="${esc(it.id)}">${c ? 'Save to record' : 'Add as lead'}</button><button class="btn sm" data-idraft="${esc(it.id)}">Draft reply</button><button class="btn sm" data-iskip="${esc(it.id)}">Dismiss</button></div></div>`; };
+    return `<div class="card"><div class="card-h"><h2>Waiting for you</h2><span class="sub">${list.length ? `${list.length} to handle, oldest first` : ''}</span></div>${list.length ? list.map(card).join('') : '<div class="empty">Nothing waiting. Paste a Messenger chat, text, website form or Slack lead to add it.</div>'}
+      ${done.length ? `<details class="done-list"><summary>${done.length} handled</summary>${done.map((it) => { const p = person(it.personId); return `<div class="row"><div class="grow"><div class="t reg">${esc(it.from)}: ${p ? `<a href="#person-${p.id}">${esc(fullName(p))}</a>` : 'Dismissed'}</div><div class="m clip">${esc(it.raw.slice(0, 120))}</div></div>${it.status === 'dismissed' ? `<button class="btn sm" data-iback="${esc(it.id)}">Put back</button>` : ''}</div>`; }).join('')}</details>` : ''}</div>`;
+  }
+  function wireIntake(v) {
+    const on = (q, fn) => $$(q, v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); fn(S.intake.find((i) => i.id === Object.values(b.dataset)[0]), b); });
+    on('[data-ihandle]', (it) => it && handleIntake(it)); on('[data-idraft]', (it) => it && draftReply(it)); on('[data-iskip]', (it) => { if (!it) return; it.status = 'dismissed'; it.doneAt = new Date().toISOString(); save(); render(); }); on('[data-iback]', (it) => { if (!it) return; it.status = 'new'; delete it.doneAt; save(); render(); });
+    $$('[data-paste]', v).forEach((b) => b.onclick = (e) => { e.stopPropagation(); pasteIntake(); });
+  }
+
+  // ========== who is waiting on you ==========
+  const awaiting = () => S.people.filter((p) => p.lastReply && p.stage !== 'Trash' && !isNewLead(p) && p.noReply !== p.lastReply && (!p.lastContacted || p.lastReply > p.lastContacted)).sort((a, b) => a.lastReply.localeCompare(b.lastReply));
+  function replyCard(rowFn) {
+    const w = awaiting(); const q = pendingIntake().length; const lastIn = {}; S.events.forEach((e) => { if (e.dir === 'in' && (!lastIn[e.personId] || e.date > lastIn[e.personId].date)) lastIn[e.personId] = e; });
+    return `<div class="card replies"><div class="card-h"><h2>Needs a reply</h2><span class="sub">${w.length ? 'Longest wait first' : ''}</span><div class="spacer"></div>${q ? `<a class="btn sm primary" href="#inbox">${q} in the Lead Inbox</a>` : ''}<button class="btn sm" data-paste>${ic('plus')} Paste a message</button></div>
+      ${w.length ? w.slice(0, 6).map((p) => { const e = lastIn[p.id]; return rowFn(p, `Waiting since ${ago(p.lastReply).toLowerCase()}${e && e.body ? ' · ' + esc(e.body.replace(/\s+/g, ' ').slice(0, 90)) : ''}`, p); }).join('') + (w.length > 6 ? `<div class="row sub">and ${w.length - 6} more</div>` : '') : `<div class="empty">${q ? 'Handle the messages in your Lead Inbox.' : 'Nobody is waiting on you.'}</div>`}</div>`;
+  }
+
+  document.addEventListener('change', (e) => { const t = e.target.closest && e.target.closest('[data-shown]'); if (t) { t.blur(); trackShown(...t.dataset.shown.split('|'), t.value); } });
+
   // ---------- boot ----------
-  const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : id === 'deals' ? '<span class="count hidden" data-count="deals"></span>' : '';
+  const badge = (id) => id === 'people' ? '<span class="count hidden" data-count="new"></span>' : id === 'tasks' ? '<span class="count hidden" data-count="tasks"></span>' : id === 'deals' ? '<span class="count hidden" data-count="deals"></span>' : id === 'inbox' ? '<span class="count hidden" data-count="inbox"></span>' : '';
   $('#nav').innerHTML = PAGES.slice(0, 8).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('')
     + '<div class="nav-label">Set up</div>' + PAGES.slice(8).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span></a>`).join('');
   $('#tabbar').innerHTML = PAGES.filter(([id]) => ['home', 'people', 'tasks', 'deals'].includes(id)).map(([id, name, icon]) => `<a href="#${id}" data-nav="${id}">${ic(icon)}<span>${name}</span>${badge(id)}</a>`).join('') + `<button id="moreBtn" type="button">${ic('more')}<span>More</span></button>`;

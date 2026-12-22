@@ -9,7 +9,7 @@ window.CRM = (function () {
   const LOCAL_KEY = 'mendoza-crm-v1';        // website / local-file mode
   const CLOUD_KEY = 'mendoza-crm-cloud-v1';  // cache of cloud data
   const PEND_KEY = 'mendoza-crm-pending-v1'; // paths changed here but not yet confirmed by the cloud
-  const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists'];
+  const COLS = ['people', 'tasks', 'appts', 'deals', 'properties', 'plans', 'templates', 'smartLists', 'intake'];
   const KEYS = COLS.concat(['events']);
   const ID_OK = /^[A-Za-z0-9_\-.~:@+]{1,120}$/;
 
@@ -329,8 +329,8 @@ window.CRM = (function () {
     deal(4, 'Nguyen: 1180 Old Glory Rd', 'Buyer', 'Under Contract', 342000, 24); deal(2, 'Carter: 412 Ridge View Ln', 'Seller', 'Showing / Listing Appt', 465000, 60);
     deal(1, 'Hall: STR Cabin #1', 'Investment / STR', 'Prospect', 625000, 45); deal(6, 'Ramirez: 77 Hickory Hollow', 'Buyer', 'Closed', 289000, -20);
     const prp = (address, city, kind, o) => { const x = Object.assign({ id: uid(), sample: true, address, city, county: 'Blount', parcel: '', kind, status: '', mls: '', beds: '', baths: '', acres: '', septic: '', permits: '', utilities: '', access: '', link: '', people: [], notes: [], created: ago(5) }, o); S.properties.push(x); return x; };
-    const pr1 = prp('412 Ridge View Ln', 'Maryville', 'Single family', { status: 'Listing appointment done', people: [{ personId: P(2), role: 'Owner' }] });
-    prp('88 Laurel Creek Rd', 'Townsend', 'Cabin / STR', { status: 'Owner may sell in 3-6 months', septic: 'Sample: 3 bedroom permit on file', permits: 'Sample: short-term rental status not verified', people: [{ personId: P(7), role: 'Owner' }], notes: [{ id: uid(), date: ago(3), body: 'Sample note: owner asked what similar cabins rent for.' }] });
+    const pr1 = prp('412 Ridge View Ln', 'Maryville', 'Single family', { status: 'Listing appointment done', market: 'Coming soon', price: 465000, beds: '3', baths: '2', people: [{ personId: P(2), role: 'Owner' }] });
+    prp('88 Laurel Creek Rd', 'Townsend', 'Cabin / STR', { status: 'Owner may sell in 3-6 months', market: 'Owner may sell', price: 640000, beds: '3', baths: '3', f: { view: 'Mountain view', amenities: 'Sample: hot tub', strAllowed: 'Unknown', sleeps: '8' }, septic: 'Sample: 3 bedroom permit on file', permits: 'Sample: short-term rental status not verified', people: [{ personId: P(7), role: 'Owner' }], notes: [{ id: uid(), date: ago(3), body: 'Sample note: owner asked what similar cabins rent for.' }] });
     S.deals.forEach((d) => { if (d.sample && d.name.indexOf('412 Ridge View') >= 0) d.propertyId = pr1.id; });
   }
   function start(withSample) { starter(); if (withSample) sample(); S.settings.onboarded = true; save(); }

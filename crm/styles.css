@@ -497,3 +497,13 @@ ul.hist { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 1
 details.hist > summary { cursor: pointer; list-style: none; } details.hist > summary::-webkit-details-marker { display: none; }
 details.hist[open] > summary { border-bottom: 1px solid var(--line); } details.hist { margin-bottom: 16px; }
 table.rep tr.total td { font-weight: 600; border-top: 2px solid var(--line-2); }
+
+/* import, intake and matching */
+.imp-sum { background: var(--gold-l); border-radius: 10px; padding: 12px 14px; margin: 14px 0; } .imp-sum ul { margin: 6px 0 0; padding-left: 18px; } .imp-sum details { margin-top: 6px; }
+.imp { max-height: 42vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; } .imp select { width: 100%; min-width: 170px; } .imp td { vertical-align: middle; overflow-wrap: anywhere; }
+.raw { background: var(--gold-l); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; max-height: 180px; overflow: auto; } .raw-s { max-height: 5.6em; overflow: hidden; margin: 4px 0; }
+.match { align-items: flex-start; } .match-a { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; flex: none; max-width: 210px; } .match-a select { width: 104px; }
+.mk { font-weight: 600; } .mk.ok { color: var(--green); } .mk.no { color: var(--red); } .crit { overflow-wrap: anywhere; }
+.replies { margin-bottom: 16px; } .f.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .modal textarea.tall { min-height: 150px; }
+@media (max-width: 800px) { .match { flex-wrap: wrap; } .match-a { max-width: none; width: 100%; justify-content: flex-start; } .replies .row { flex-wrap: wrap; } }
+.right .match { flex-direction: column; } .right .match-a { max-width: none; justify-content: flex-start; } .grid > .notice { margin-bottom: 0; }

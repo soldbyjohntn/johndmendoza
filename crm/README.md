@@ -60,6 +60,15 @@ keyboard shortcuts (`/`, `N`, `T`, `G` then a letter, `J` / `K`).
 - **Sync check** in Settings reads every collection back from the cloud and compares it with the device. It also shows a short match code: the same code on two computers means they hold exactly the same records.
 - **Reminder safety:** a new reminder is claimed in the cloud before the calendar is called, so two open devices do not both add it. A call that Google never answered is held as "not confirmed" until you check your calendar, not re-sent. Changes made while the calendar is unreachable are applied the next time the CRM is open with Google Calendar connected.
 
+## Owner lists, lead intake and buyer matching
+
+- **Import (CSV):** columns are recognized (DealMachine exports included) and shown for checking before anything is saved. Properties match by parcel, then address; people match by phone or email with a compatible name, or by name plus mailing address. Existing details are never replaced. Up to 1,000 rows at a time, with one-click undo right after the import.
+- **Owner prospects:** imported owners stay out of new-lead counts, next-step lists and lead reports until there is real contact. Action plans skip text steps for them unless they agreed to texts.
+- **Outreach files:** call list, mailing list and Meta ad audience, made from selected people. Anyone opted out, marked do not contact, or sharing contact details or an address with someone who opted out is left out. The app only makes the file.
+- **Lead Inbox:** paste a Messenger chat, text, website form or Slack lead. It suggests the person, property and duplicate, and nothing is added until chosen. Gmail inquiries show in the same place. There is no automatic feed from Messenger, Slack, texts or website forms.
+- **Properties:** structured land, cabin/rental and new-construction fields, asking price history, ownership facts from imports, and source links.
+- **Buyer criteria:** "What fits this buyer?" and "Who should see this?" list what fits, what does not and what is not known. Must-haves and deal-breakers are word searches of the property's details.
+
 ## Contract Timeline
 
 Open a deal from the Deals board to get its Contract Timeline. Dotloop stays the source of truth: the CRM keeps a link to the loop and never reads from or writes to Dotloop, sends a notice, or contacts anyone.
